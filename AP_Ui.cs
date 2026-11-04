@@ -447,22 +447,19 @@ namespace AdventurePatch
                 new ToolTip($"Click then press a key to rebind Stop Wave "),
                 (AP_MConfig I) => StartRebinding("StopWave")
             ));
-            // For displaying current keybindings (dynamic, updates when config changes)
-            //waveModeSettings.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
-            //    _focus,
-            //    M.m((AP_MConfig I) => $"Start Wave Key: {I.StartWaveKey}")
-            //));
-
-            //waveModeSettings.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
-            //    _focus,
-            //    M.m((AP_MConfig I) => $"Stop Wave Key: {I.StopWaveKey}")
-            //));
 
             // For rebinding status (dynamic)
             waveModeSettings.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
                 _focus,
                 M.m((AP_MConfig I) => _isRebinding ? $"Press any key for {_rebindingAction}..." : "")
             ));
+
+            //var waveModeCustomSpawns = waveModeSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
+            //    "Custom Progression",
+            //    "Similar to tower defense games. Enemies keep increasing incrementally.",
+            //    (AP_MConfig I, bool b) => I.customRounds = b,
+            //    (AP_MConfig I) => I.customRounds));
+
             // Resource Zone Settings 
             ScreenSegmentTable resourceZoneSettings = CreateTableSegment(3, 2);
             resourceZoneSettings.SqueezeTable = false;

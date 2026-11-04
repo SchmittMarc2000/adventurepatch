@@ -29,7 +29,7 @@ namespace AdventurePatch
 
         public T Select(FnGetLikelihood fn)
         {
-            AdvLogger.LogInfo($"[AP_RandomSelection] Selecting from {Things.Count} items");
+            AdvLogger.LogInfo($" [AP_RandomSelection] Selecting from {Things.Count} items");
 
             double[] weights = new double[Things.Count];
             double totalWeight = NullChance;

@@ -181,6 +181,7 @@ namespace AdventurePatch
         // Public API
         public static void StartWaveMode()
         {
+            if(!ProfileManager.Instance.GetModule<AP_MConfig>().waveMode) { return; }
             if(!Net.IsClient) Instance.StartWave();
         }
 

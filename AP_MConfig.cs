@@ -60,6 +60,8 @@ namespace AdventurePatch
 
             public bool testDistribution { get; set; } = false;
 
+            public bool customRounds { get; set; } = false;
+
             //public bool EnemyDropChanges { get; set; } = false;
 
         }
@@ -114,6 +116,9 @@ namespace AdventurePatch
         public KeyCode StopWaveKey { get => Internal.StopWaveKey; set => Internal.StopWaveKey = value; }
 
         public bool testDistribution { get => Internal.testDistribution; set => Internal.testDistribution = value; }
+
+        public bool customRounds { get => Internal.customRounds; set => Internal.customRounds = value; }
+
 
     }
 }

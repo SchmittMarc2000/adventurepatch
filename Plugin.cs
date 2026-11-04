@@ -34,7 +34,7 @@ namespace AdventurePatch {
                 directoryName = Path.GetDirectoryName(text);
             }
             string ModPath = text;
-            ModProblems.AddModProblem($"Adventurepatch active, version {version}", ModPath, string.Empty, false);
+            ModProblems.AddModProblem($"Adventurepatch active, version {version}, 25th June 2026", ModPath, string.Empty, false);
             Harmony HarmonyPatches = new Harmony("Adventurepatch");
             HarmonyPatches.PatchAll();
             EnemyDropManager.ApplyEnemyDropSettings();
@@ -57,7 +57,7 @@ namespace AdventurePatch {
 
         public Version version
         {
-            get { return new Version(2, 0, 2); }
+            get { return new Version(2, 0, 3); }
         }
     }
 }
