@@ -66,21 +66,12 @@ namespace AdventurePatch
 
                 instance.Header.CommonSettings.ReferenceFrame = instance.Adventure.PrimaryForce.GetUniversalPositionOfForce(allowConstruct: true);
 
-                var saveLoad = new PlanetFileSaveLoad();
-
-                AdvLogger.LogInfo("[QuickSave] Calling SaveToGameState...");
-                var saveToGameStateMethod = typeof(PlanetFileSaveLoad).GetMethod("SaveToGameState",
-                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-
-                if (saveToGameStateMethod != null)
+                AdvLogger.LogInfo("[QuickSave] Writing game state...");
+                if (!WriteGameState(planetFile, slot, instance.Header.Name.ToString()))
                 {
-                    saveToGameStateMethod.Invoke(saveLoad, new object[] { planetFile, SaveFileType.Adventure });
-                    AdvLogger.LogInfo("[QuickSave] SaveToGameState completed");
-                }
-                else
-                {
-                    saveLoad.SaveToSlot(planetFile, slot, SaveFileType.Adventure, instance.Header.Name.ToString());
-                    AdvLogger.LogInfo("[QuickSave] SaveToSlot completed");
+                    AdvLogger.LogInfo("[QuickSave] Could not write game state, aborting");
+                    NetworkedInfoStore.Add("Quick save failed - could not write game state.");
+                    return false;
                 }
 
                 string gameStateFolder = Get.ProfilePaths.GamestateDir().ToString();
@@ -149,6 +140,52 @@ namespace AdventurePatch
                 NetworkedInfoStore.Add($"Quick save failed: {ex.Message}");
                 return false;
             }
+        }
+
+        // Both save entry points are invoked through reflection on purpose: FTD changes their
+        // signatures between updates (SaveToSlot went from void to SaveResult in 4.3.8) and a
+        // statically bound call makes the *entire* method fail to JIT, even if it is never taken.
+        private static bool WriteGameState(PlanetFile planetFile, int slot, string name)
+        {
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+
+            var saveLoad = new PlanetFileSaveLoad();
+
+            var saveToGameStateMethod = typeof(PlanetFileSaveLoad).GetMethod("SaveToGameState", flags);
+            if (saveToGameStateMethod != null)
+            {
+                AdvLogger.LogInfo("[QuickSave] Calling SaveToGameState...");
+                try
+                {
+                    saveToGameStateMethod.Invoke(saveLoad, new object[] { planetFile, SaveFileType.Adventure });
+                    AdvLogger.LogInfo("[QuickSave] SaveToGameState completed");
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    AdvLogger.LogInfo($"[QuickSave] SaveToGameState failed: {(ex.InnerException ?? ex).Message}");
+                }
+            }
+
+            var saveToSlotMethod = typeof(PlanetFileSaveLoad).GetMethod("SaveToSlot", flags);
+            if (saveToSlotMethod != null)
+            {
+                AdvLogger.LogInfo("[QuickSave] Calling SaveToSlot...");
+                try
+                {
+                    object result = saveToSlotMethod.Invoke(saveLoad, new object[] { planetFile, slot, SaveFileType.Adventure, name });
+                    AdvLogger.LogInfo($"[QuickSave] SaveToSlot completed ({result})");
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    AdvLogger.LogInfo($"[QuickSave] SaveToSlot failed: {(ex.InnerException ?? ex).Message}");
+                }
+            }
+
+            AdvLogger.LogInfo("[QuickSave] No usable save method found on PlanetFileSaveLoad");
+            return false;
         }
         public static bool RestoreQuickSaveToSlot(string saveName)
         {
@@ -225,11 +262,10 @@ namespace AdventurePatch
                 }
 
                 string newAdventureName = $"Restored_{saveName}_from_slot_{sourceSlot}";
-                string newGuid = Guid.NewGuid().ToString();
 
                 foreach (string file in Directory.GetFiles(destFolder, "*.state"))
                 {
-                    PatchStateFile(file, sourceSlot, destSlot, newAdventureName, newGuid);
+                    PatchStateFile(file, sourceSlot, destSlot, newAdventureName);
                 }
 
                 AdvLogger.LogInfo($"[Restore] Successfully restored to slot {destSlot}");
@@ -243,170 +279,73 @@ namespace AdventurePatch
                 return false;
             }
         }
-        private static void PatchStateFile(string filePath, int oldSlot, int newSlot, string newName, string newGuid)
+        private static void PatchStateFile(string filePath, int oldSlot, int newSlot, string newName)
         {
+            string fileName = Path.GetFileName(filePath);
             try
             {
-                AdvLogger.LogInfo($"[Restore] Patching {Path.GetFileName(filePath)}");
-                string content = File.ReadAllText(filePath);
-                bool changed = false;
-
+                JObject json;
                 try
                 {
-                    var json = JObject.Parse(content);
-                    bool jsonChanged = false;
-
-                    jsonChanged |= ReplaceSlotInToken(json, oldSlot, newSlot);
-                    jsonChanged |= ReplaceGuidInToken(json, newGuid);
-                    jsonChanged |= ReplaceNameInToken(json, newName);
-
-                    if (jsonChanged)
-                    {
-                        File.WriteAllText(filePath, json.ToString(Formatting.Indented));
-                        AdvLogger.LogInfo($"[Restore] Patched JSON in {Path.GetFileName(filePath)}");
-                        return;
-                    }
+                    json = JObject.Parse(File.ReadAllText(filePath));
                 }
                 catch
                 {
-                    AdvLogger.LogInfo($"[Restore] {Path.GetFileName(filePath)} is not JSON, trying string replacement");
+                    // designs.state and friends are binary - never rewrite them as text.
+                    AdvLogger.LogInfo($"[Restore] Skipping non-JSON file {fileName}");
+                    return;
                 }
 
-                // String replacement for non-JSON files
-                string newContent = content;
+                var header = json["Header"] as JObject;
+                bool changed;
 
-                // Replace slot numbers (look for patterns like "Id":3, "Slot":3, etc.)
-                newContent = System.Text.RegularExpressions.Regex.Replace(newContent,
-                    $"\"Id\"\\s*:\\s*{oldSlot}\\b",
-                    $"\"Id\":{newSlot}");
-
-                newContent = System.Text.RegularExpressions.Regex.Replace(newContent,
-                    $"\"Slot\"\\s*:\\s*{oldSlot}\\b",
-                    $"\"Slot\":{newSlot}");
-
-                newContent = System.Text.RegularExpressions.Regex.Replace(newContent,
-                    $"\"UniqueId\"\\s*:\\s*\"[^\"]+\"",
-                    $"\"UniqueId\":\"{newGuid}\"");
-
-                // Replace the adventure name
-                if (Path.GetFileName(filePath) == "header.state")
+                if (header != null)
                 {
-                    newContent = System.Text.RegularExpressions.Regex.Replace(newContent,
-                        $"\"Name\"\\s*:\\s*\"[^\"]+\"",
-                        $"\"Name\":\"{newName}\"");
-                }
+                    // World state (state.state): only the adventure identity in the header is ours.
+                    // Fleets, forces, constructs and spawn points keep their names - renaming every
+                    // "Name" property used to rename the player's craft to the quicksave name.
+                    changed = SetString(header, "Name", newName);
 
-                if (content != newContent)
-                {
-                    File.WriteAllText(filePath, newContent);
-                    AdvLogger.LogInfo($"[Restore] Patched text in {Path.GetFileName(filePath)}");
+                    var id = header["Id"] as JObject;
+                    var idProperty = id?.Property("Id");
+                    if (idProperty != null && idProperty.Value.Type == JTokenType.Integer &&
+                        (int)idProperty.Value == oldSlot)
+                    {
+                        idProperty.Value = newSlot;
+                        AdvLogger.LogInfo($"[Restore] Replaced Header.Id.Id: {oldSlot} -> {newSlot}");
+                        changed = true;
+                    }
                 }
                 else
                 {
-                    AdvLogger.LogInfo($"[Restore] No changes needed in {Path.GetFileName(filePath)}");
+                    // Save header (header.state): only the adventure name lives here.
+                    changed = SetString(json, "Name", newName);
                 }
+
+                if (!changed)
+                {
+                    AdvLogger.LogInfo($"[Restore] No changes needed in {fileName}");
+                    return;
+                }
+
+                File.WriteAllText(filePath, json.ToString(Formatting.Indented));
+                AdvLogger.LogInfo($"[Restore] Patched {fileName}");
             }
             catch (Exception ex)
             {
-                AdvLogger.LogInfo($"[Restore] Failed to patch {Path.GetFileName(filePath)}: {ex.Message}");
+                AdvLogger.LogInfo($"[Restore] Failed to patch {fileName}: {ex.Message}");
             }
         }
 
-        private static bool ReplaceSlotInToken(JToken token, int oldSlot, int newSlot)
+        private static bool SetString(JObject obj, string propertyName, string value)
         {
-            bool changed = false;
+            var property = obj.Property(propertyName);
+            if (property == null || property.Value.Type != JTokenType.String) return false;
+            if ((string)property.Value == value) return false;
 
-            if (token.Type == JTokenType.Object)
-            {
-                foreach (var prop in token.Children<JProperty>())
-                {
-                    if ((prop.Name == "Id" || prop.Name == "Slot") && prop.Value.Type == JTokenType.Integer)
-                    {
-                        int currentValue = prop.Value.Value<int>();
-                        if (currentValue == oldSlot)
-                        {
-                            prop.Value = newSlot;
-                            AdvLogger.LogInfo($"[Restore] Replaced {prop.Name}: {oldSlot} -> {newSlot}");
-                            changed = true;
-                        }
-                    }
-                    else
-                    {
-                        changed |= ReplaceSlotInToken(prop.Value, oldSlot, newSlot);
-                    }
-                }
-            }
-            else if (token.Type == JTokenType.Array)
-            {
-                foreach (var child in token.Children())
-                {
-                    changed |= ReplaceSlotInToken(child, oldSlot, newSlot);
-                }
-            }
-
-            return changed;
-        }
-
-        private static bool ReplaceGuidInToken(JToken token, string newGuid)
-        {
-            bool changed = false;
-
-            if (token.Type == JTokenType.Object)
-            {
-                foreach (var prop in token.Children<JProperty>())
-                {
-                    if (prop.Name == "UniqueId" && prop.Value.Type == JTokenType.String)
-                    {
-                        prop.Value = newGuid;
-                        AdvLogger.LogInfo($"[Restore] Replaced UniqueId with {newGuid}");
-                        changed = true;
-                    }
-                    else
-                    {
-                        changed |= ReplaceGuidInToken(prop.Value, newGuid);
-                    }
-                }
-            }
-            else if (token.Type == JTokenType.Array)
-            {
-                foreach (var child in token.Children())
-                {
-                    changed |= ReplaceGuidInToken(child, newGuid);
-                }
-            }
-
-            return changed;
-        }
-
-        private static bool ReplaceNameInToken(JToken token, string newName)
-        {
-            bool changed = false;
-
-            if (token.Type == JTokenType.Object)
-            {
-                foreach (var prop in token.Children<JProperty>())
-                {
-                    if (prop.Name == "Name" && prop.Value.Type == JTokenType.String)
-                    {
-                        prop.Value = newName;
-                        AdvLogger.LogInfo($"[Restore] Replaced Name with {newName}");
-                        changed = true;
-                    }
-                    else
-                    {
-                        changed |= ReplaceNameInToken(prop.Value, newName);
-                    }
-                }
-            }
-            else if (token.Type == JTokenType.Array)
-            {
-                foreach (var child in token.Children())
-                {
-                    changed |= ReplaceNameInToken(child, newName);
-                }
-            }
-
-            return changed;
+            property.Value = value;
+            AdvLogger.LogInfo($"[Restore] Replaced {propertyName} with {value}");
+            return true;
         }
 
         // Quick load the most recent save

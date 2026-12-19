@@ -24,6 +24,8 @@ using System.Linq;
 namespace AdventurePatch { 
     public class AdventurePatch : GamePlugin
     {
+        // Version is generated from version.txt and auto-incremented on every build (see AdventurePatch.csproj).
+        public static readonly Version ModVersion = new Version(ModBuildInfo.VersionString);
         public void OnLoad()
         {
             string text = Assembly.GetExecutingAssembly().Location;
@@ -34,13 +36,15 @@ namespace AdventurePatch {
                 directoryName = Path.GetDirectoryName(text);
             }
             string ModPath = text;
-            ModProblems.AddModProblem($"Adventurepatch active, version {version}, 25th June 2026", ModPath, string.Empty, false);
+            ModProblems.AddModProblem($"Adventurepatch active, version {ModVersion}, compiled {ModBuildInfo.CompileDate}", ModPath, string.Empty, false);
             Harmony HarmonyPatches = new Harmony("Adventurepatch");
             HarmonyPatches.PatchAll();
+            CombatTracking.Patch(HarmonyPatches);
             EnemyDropManager.ApplyEnemyDropSettings();
             AdventureModeProgression_RunAdventureMode_Patch.updateSettings();
             CustomBindingManager.Initialize();
             CustomBindingManager.Update();
+            AP_SyncRpc.EnsureRegistered();
         }
         public void OnStart()
         {
@@ -57,7 +61,7 @@ namespace AdventurePatch {
 
         public Version version
         {
-            get { return new Version(2, 0, 3); }
+            get { return ModVersion; }
         }
     }
 }

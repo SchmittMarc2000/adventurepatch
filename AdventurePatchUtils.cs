@@ -188,380 +188,395 @@ namespace AdventurePatch
             }
             AdventureModeProgression.Common_DoWarp(WarpGateType.Harder, InstanceSpecification.i.Adventure.PrimaryForceUniversePosition);
         }
-        public static void SpawnEnemyCostRange(float min, float max)
-       {
-           uint enemycount = 0;
-           float enemyvolume = 0f;
-           for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
-           {
-               MainConstruct mainConstruct = StaticConstructablesManager.Constructables[i];
-               if (mainConstruct != null && mainConstruct.GetTeam() != GAME_STATE.MyTeam)
-               {
-                   enemycount++;
-                   enemyvolume += mainConstruct.AllBasics.VolumeAliveUsed;
-               }
-           }
-           uint maxenemycount = ProfileManager.Instance.GetModule<AP_MConfig>().MaxEnemyCount;
-           if (enemycount < maxenemycount)
-           {
-                uint maxenemyvolume = ProfileManager.Instance.GetModule<AP_MConfig>().MaxEnemyVolume;
-                List<String> exceptions = new List<String>(); //false positives for rammer/nuke detection
-                exceptions.Add("Scrapper");
-                exceptions.Add("Piraiba");
-                exceptions.Add("Panjandrum");
-                exceptions.Add("Pandemonium");
-                if (maxenemyvolume > enemyvolume)
-               {
-                    AdvLogger.LogInfo("[AdventurePatch UTILS] We are allowed to spawn an enemy. ");
+        /// <summary>One craft design that might spawn in the current cost range, with its selection data.</summary>
+        public class WaveCandidate
+        {
+            public WorldSpecificationFactionDesign Design;
+            public float ActualCost;
+            public float EffectiveCost;
+            public float ChancePenalty;
+            public int Segment;
+        }
 
-                    IEnumerable<WorldSpecificationFactionDesign> fullEnemyList = (from t in FactionSpecifications.i.Factions
-                                                                                  where t.InstanceOfFaction.eController == FactionController.AI_General
-                                                                                  select t).SelectMany((FactionSpecificationFaction t) => t.Designs.Designs);
-                    AP_RandomSelection<WorldSpecificationFactionDesign> randomSelection = new AP_RandomSelection<WorldSpecificationFactionDesign>();
-                    int counter = 0;
-                    if (ProfileManager.Instance.GetModule<AP_MConfig>().waveMode)
+        /// <summary>One predetermined wave spawn entry: the design and its blueprint material cost.</summary>
+        public class WavePlanEntry
+        {
+            public WorldSpecificationFactionDesign Design;
+            public float Cost;
+        }
+
+        private const int WaveSegmentCount = 8;
+        private const float WaveSegmentOffset = 1.75f;
+
+        /// <summary>
+        /// Evaluates which craft might possibly spawn for the given cost range and returns them as an
+        /// array. The count of this array is also the ceiling for the number of enemies a wave can plan.
+        /// </summary>
+        public static List<WaveCandidate> BuildWaveCandidates(float min, float max)
+        {
+            List<WaveCandidate> candidates = new List<WaveCandidate>();
+            if (max <= min) return candidates;
+            List<string> exceptions = new List<string> { "Scrapper", "Piraiba", "Panjandrum", "Pandemonium" };
+            float segmentWidth = (max - min) / WaveSegmentCount;
+            IEnumerable<WorldSpecificationFactionDesign> fullEnemyList = (from t in FactionSpecifications.i.Factions
+                                                                          where t.InstanceOfFaction.eController == FactionController.AI_General
+                                                                          select t).SelectMany((FactionSpecificationFaction t) => t.Designs.Designs);
+            foreach (WorldSpecificationFactionDesign design in fullEnemyList)
+            {
+                if (design == null) continue;
+                if (!design.IsTypeIncludedInAdventure(AdventureModeProgression.AdventuringType)) continue;
+
+                float actualCost = (float)design.GetBlueprintFile().MaterialCost;
+                int enemyspawncost = (int)actualCost;
+                if (enemyspawncost < 50000 && design.CSI.TopSpeed > 120) continue; // fast fliers be damned
+                float chancePenalty = 1f;
+                if (enemyspawncost < 100000 && (design.CSI.MeleePower > 4 || (design.CSI.TotalFirepower < 1 && enemyspawncost > 5000)))
+                {
+                    // nuke or rammer
+                    if (!exceptions.Contains(design.Name))
                     {
-                        if (SpawnWaveMode.detectedSubmarine)
+                        if (enemyspawncost < 25000) continue;
+                        if (enemyspawncost < 35000)
                         {
-                            min *= 1.3f;
-                            max *= 1.3f;
-                            AdvLogger.LogInfo("[AdventurePatch UTILS] increased min/max cost by 30% because the player uses submarines ");
-                        }
-                    }
-                    foreach (WorldSpecificationFactionDesign design in fullEnemyList)
-                    {
-                        if (design != null)
-                        {
-                            if (design.IsTypeIncludedInAdventure(AdventureModeProgression.AdventuringType))
-                            {
-                                //extract enemyspawncost
-                                int enemyspawncost = (int)design.GetBlueprintFile().MaterialCost;
-                                if(enemyspawncost < 50000 && design.CSI.TopSpeed > 120) //fast fliers be damned
-                                {
-                                    continue;
-                                }
-                                if (enemyspawncost < 100000 && (design.CSI.MeleePower > 4 || (design.CSI.TotalFirepower < 1 && enemyspawncost > 5000))) //nuke or rammers
-                                {
-                                    if(!exceptions.Contains(design.Name))
-                                    {
-                                        AdvLogger.LogInfo("detected as rammer or nuke: " + design.Name);
-                                        if (enemyspawncost < 25000)
-                                        {
-                                            continue;
-                                        }
-                                        else if (enemyspawncost < 35000)
-                                        {
-                                            enemyspawncost *= 2;
-                                            design.AdventureModeChance *= 0.5f;
-                                        }
-                                        else
-                                        {
-                                            enemyspawncost *= 2;
-                                            design.AdventureModeChance *= 0.25f;
-                                        }
-                                    } else
-                                    {
-                                        AdvLogger.LogInfo("allowed to spawn as default: " + design.Name);
-                                    }
-                                    
-                                }
-                                if (design.BlueprintType == enumBlueprintType.Spacecraft)
-                                {
-                                    enemyspawncost *= 2;
-                                    design.AdventureModeChance *= 0.5f;
-                                }
-                                if (enemyspawncost > min && enemyspawncost < max)
-                                {
-                                    randomSelection.Add(design);
-                                    counter++;
-                                }
-                            }
-                        }
-
-                    }
-                    // Pre-calculate segments for each design
-                    int segmentCount = 8;
-                    float offset = 1.75f;
-                    float segmentWidth = (max - min) / segmentCount;
-                    Dictionary<WorldSpecificationFactionDesign, int> designSegments = new Dictionary<WorldSpecificationFactionDesign, int>();
-                    foreach (var design in randomSelection.Things)
-                    {
-                        float cost = (float)design.GetBlueprintFile().MaterialCost;
-                        int segment = Mathf.Clamp(Mathf.FloorToInt((cost - min) / segmentWidth), 0, segmentCount - 1);
-                        designSegments[design] = segment;
-                    }
-
-                    // Track last spawn segments (store in SpawnWaveMode.lastSpawnSegments)
-                    if (SpawnWaveMode.lastSpawnSegments == null)
-                    {
-                        SpawnWaveMode.lastSpawnSegments = new List<int>();
-                    }
-
-                    WorldSpecificationFactionDesign worldSpecificationFactionDesign2 = null;
-                    float chanceFactor = 1f;
-                    AdvLogger.LogInfo($"[AdventurePatch UTILS] starting enemy selection from {counter} choices.");
-
-                    // Calculate target segment based on spawn history
-                    int targetSegment = segmentCount / 2; // default middle
-                    if (SpawnWaveMode.lastSpawnSegments != null && SpawnWaveMode.lastSpawnSegments.Count > 0)
-                    {
-                        int historyCount = Mathf.Min(SpawnWaveMode.lastSpawnSegments.Count, 3);
-                        float avgSegment = 0f;
-                        for (int idx = 0; idx < historyCount; idx++)
-                        {
-                            avgSegment += SpawnWaveMode.lastSpawnSegments[idx];
-                        }
-                        avgSegment /= historyCount;
-
-                        if (avgSegment < (2f+offset)) targetSegment = segmentCount - 2; // was low, go high
-                        else if (avgSegment > segmentCount - (3f+offset)) targetSegment = 1; // was high, go low
-                        else targetSegment = (segmentCount - 1) - Mathf.RoundToInt(avgSegment); // opposite side
-
-                        AdvLogger.LogInfo($"[UTILS] History avg segment: {avgSegment:F1}, target segment: {targetSegment}");
-                    }
-                    else
-                    {
-                        AdvLogger.LogInfo($"Using default target segment: {targetSegment}");
-                    }
-                    float difficultyFactor = SpawnWaveMode.getDifficultyFactor();
-                    randomSelection.NullChance = 0f;
-                    if (!ProfileManager.Instance.GetModule<AP_MConfig>().testDistribution) goto spawn;
-                    // ========== TEST START ==========
-
-                    int testSegmentCount = 8;
-                    float testoffset = 0;
-                repeat:
-                    float testSegmentWidth = (max - min) / testSegmentCount;
-                    Dictionary<WorldSpecificationFactionDesign, int> testDesignSegments = new Dictionary<WorldSpecificationFactionDesign, int>();
-                    foreach (var design in randomSelection.Things)
-                    {
-                        float cost = (float)design.GetBlueprintFile().MaterialCost;
-                        int segment = Mathf.Clamp(Mathf.FloorToInt((cost - min) / testSegmentWidth), 0, testSegmentCount - 1);
-                        testDesignSegments[design] = segment;
-                    }
-
-                    List<int> testLastSegments = new List<int>();
-                    List<float> testSelectedCosts = new List<float>();
-                    List<int> testSelectedSegments = new List<int>();
-
-                    for (int testIdx = 0; testIdx < 1000; testIdx++)
-                    {
-                        int testTargetSegment = testSegmentCount / 2;
-                        if (testLastSegments.Count > 0)
-                        {
-                            int historyCount = Mathf.Min(testLastSegments.Count, 3);
-                            float avgSegment = 0f;
-                            for (int idx = 0; idx < historyCount; idx++)
-                            {
-                                avgSegment += testLastSegments[idx];
-                            }
-                            avgSegment /= historyCount;
-
-                            if (avgSegment < (2f + testoffset)) testTargetSegment = testSegmentCount - 2;
-                            else if (avgSegment > testSegmentCount - (3f + testoffset)) testTargetSegment = 1;
-                            else testTargetSegment = Mathf.Clamp((testSegmentCount - 1) - Mathf.RoundToInt(avgSegment), 1, testSegmentCount - 2);
-                        }
-
-                        WorldSpecificationFactionDesign testSelection = randomSelection.Select(delegate (WorldSpecificationFactionDesign t)
-                        {
-                            float testChanceFactor = 1f;
-                            int segment = testDesignSegments[t];
-                            int distanceToTarget = Mathf.Abs(segment - testTargetSegment);
-
-                            float segmentMultiplier = 1f;
-                            if (distanceToTarget == 0) segmentMultiplier = 4f;
-                            else if (distanceToTarget == 1) segmentMultiplier = 3f;
-                            else if (distanceToTarget == 2) segmentMultiplier = 2f;
-                            else if (distanceToTarget > 2) segmentMultiplier = 3 / distanceToTarget;
-                            
-
-                            float testDifficultyBias = 1f;
-                            if (difficultyFactor < 1f)
-                            {
-                                testDifficultyBias = 1f + (1f - difficultyFactor) * (segment / (float)testSegmentCount);
-                            }
-                            else if (difficultyFactor > 1f)
-                            {
-                                testDifficultyBias = 1f - (difficultyFactor - 1f) * (1f - segment / (float)testSegmentCount);
-                                testDifficultyBias = Mathf.Max(0.5f, testDifficultyBias);
-                            }
-
-                            float testNum3 = 0.13f * t.AdventureModeChance * testChanceFactor * testDifficultyBias * segmentMultiplier;
-                            return (double)testNum3;
-                        });
-
-                        if (testSelection == null) break;
-
-                        float testCost = (float)testSelection.GetBlueprintFile().MaterialCost;
-                        int testSegment = testDesignSegments[testSelection];
-
-                        testLastSegments.Insert(0, testSegment);
-                        if (testLastSegments.Count > 5) testLastSegments.RemoveAt(testLastSegments.Count - 1);
-
-                        testSelectedCosts.Add(testCost);
-                        testSelectedSegments.Add(testSegment);
-                    }
-
-                    if (testSelectedSegments.Count > 0)
-                    {
-                        // Calculate segment distribution
-                        int[] segmentCounts = new int[testSegmentCount];
-                        foreach (int seg in testSelectedSegments)
-                        {
-                            segmentCounts[seg]++;
-                        }
-
-                        AdvLogger.LogInfo("========== TEST RESULTS (1000 spawns) ==========");
-                        AdvLogger.LogInfo($"Total successful spawns: {testSelectedSegments.Count}");
-                        AdvLogger.LogInfo("Segment distribution:");
-                        for (int i = 0; i < testSegmentCount; i++)
-                        {
-                            float percentage = (segmentCounts[i] / (float)testSelectedSegments.Count) * 100f;
-                            AdvLogger.LogInfo($"  Segment {i}: {segmentCounts[i]} spawns ({percentage:F1}%)");
-                        }
-
-                        // Calculate alternation quality
-                        int alternationCount = 0;
-                        for (int i = 1; i < testSelectedSegments.Count; i++)
-                        {
-                            int diff = Mathf.Abs(testSelectedSegments[i] - testSelectedSegments[i - 1]);
-                            if (diff >= testSegmentCount / 2) alternationCount++;
-                        }
-                        float alternationRate = (alternationCount / (float)(testSelectedSegments.Count - 1)) * 100f;
-                        AdvLogger.LogInfo($"Alternation rate (jump >= 4 segments): {alternationRate:F1}%");
-
-                        // Show first 20 spawns to see pattern
-                        AdvLogger.LogInfo("First 100 spawn segments:");
-                        string first100 = "";
-                        for (int i = 0; i < Mathf.Min(100, testSelectedSegments.Count); i++)
-                        {
-                            first100 += testSelectedSegments[i] + (i < 19 ? " → " : ",");
-                        }
-                        AdvLogger.LogInfo(first100);
-                        AdvLogger.LogInfo("===============================================");
-                    }
-                    testoffset += 0.25f;
-                    if (testoffset <= 2f) {
-
-                        AdvLogger.LogInfo($"Segment test: repeating test with offset: {offset}");
-                        goto repeat; 
-                    }
-                    // ========== TEST END ==========
-                spawn:
-                    worldSpecificationFactionDesign2 = randomSelection.Select(delegate (WorldSpecificationFactionDesign t)
-                    {
-                        chanceFactor = 1f;
-                        int segment = designSegments[t];
-                        int distanceToTarget = Mathf.Abs(segment - targetSegment);
-
-                        float segmentMultiplier = 1f;
-                        if (distanceToTarget == 0) segmentMultiplier = 4f;
-                        else if (distanceToTarget == 1) segmentMultiplier = 3f;
-                        else if (distanceToTarget == 2) segmentMultiplier = 2f;
-                        else if (distanceToTarget > 2) segmentMultiplier = 3 / distanceToTarget;
-
-                        float difficultyBias = 1f;
-                        if (difficultyFactor < 1f)
-                        {
-                            difficultyBias = 1f + (1f - difficultyFactor) * (segment / (float)segmentCount);
-                        }
-                        else if (difficultyFactor > 1f)
-                        {
-                            difficultyBias = 1f - (difficultyFactor - 1f) * (1f - segment / (float)segmentCount);
-                            difficultyBias = Mathf.Max(0.5f, difficultyBias);
-                        }
-
-                        if (ProfileManager.Instance.GetModule<AP_MConfig>().waveMode)
-                        {
-                            if (SpawnWaveMode.encounteredEnemies.Contains(t.Name))
-                            {
-                                AdvLogger.LogInfo("[UTILS] encounter was among enemy names list: " + t.Name);
-                                chanceFactor = 0.1f;
-                            }
-                            if (SpawnWaveMode.detectedSubmarine)
-                            {
-                                if (t.BlueprintType == enumBlueprintType.Submarine)
-                                {
-                                    chanceFactor *= 10;
-                                    AdvLogger.LogInfo("[UTILS] increased spawning odds for submarine tenfold! " + t.Name);
-                                }
-                            }
-                        }
-                        float num3 = 0.13f * t.AdventureModeChance * chanceFactor * difficultyBias * segmentMultiplier;
-                        return (double)num3;
-                    });
-
-                    if (worldSpecificationFactionDesign2 != null)
-                    {
-                        int spawnedSegment = designSegments[worldSpecificationFactionDesign2];
-                        SpawnWaveMode.lastSpawnSegments.Insert(0, spawnedSegment);
-                        if (SpawnWaveMode.lastSpawnSegments.Count > 5)
-                            SpawnWaveMode.lastSpawnSegments.RemoveAt(SpawnWaveMode.lastSpawnSegments.Count - 1);
-                        AdvLogger.LogInfo($"[AdventurePatch UTILS] An enemy has been selected. the cost is: {worldSpecificationFactionDesign2.GetBlueprintFile().MaterialCost:F2} with min: {min:F2} and max: {max:F2}. segment {spawnedSegment + 1} of total: {segmentCount}");
-                        ObjectId Faction = worldSpecificationFactionDesign2.Id.FactionId;
-                        if (ProfileManager.Instance.GetModule<AP_MConfig>().waveMode)
-                        {
-                            if(SpawnWaveMode.factionToSpawn == null)
-                            {
-                                SpawnWaveMode.factionToSpawn = worldSpecificationFactionDesign2.Id.FactionId;
-                            } else
-                            {
-                                Faction = SpawnWaveMode.factionToSpawn;
-                            }
-                            SpawnWaveMode.encounteredEnemies.Add(worldSpecificationFactionDesign2.Name);
-                            AdvLogger.LogInfo($"[UTILS] {worldSpecificationFactionDesign2.Name} was added to the Encounters in wave mode.");
-                        }
-                        float bonusDistance = ProfileManager.Instance.GetModule<AP_MConfig>().SpawnBonusDistance;
-                        float minimumSpawnRange = ProfileManager.Instance.GetModule<AP_MConfig>().MinimumSpawnrange;
-                        float spawnrange = Mathf.Max(worldSpecificationFactionDesign2.DesiredEngagementRange + bonusDistance, minimumSpawnRange);
-                        Quaternion r = InstanceSpecification.i.Adventure.PrimaryForce.C.myTransform.rotation;
-                        r = Angles.RemoveRollAndPitch(r);
-                        int enemies = GetEnemyCount();
-                        int multiplier = Math.Max(10 + enemies * 5, 20);
-                        if(worldSpecificationFactionDesign2.CSI.TopSpeed * multiplier > spawnrange)
-                        {
-                            spawnrange = worldSpecificationFactionDesign2.CSI.TopSpeed * multiplier * 1.5f;
-                            spawnrange = Math.Min(spawnrange, 4000);
-                            AdvLogger.LogInfo($"[AdventurePatch UTILS] A fast craft has been shifted back, to allow the player some more breathing room. new spawnrange: {spawnrange}");
-                        }
-                        Vector3d spawnPosition = FindAPointInFrontOfPrimaryForce(spawnrange,out r);
-                        spawnPosition.y = (double)worldSpecificationFactionDesign2.GetRandomSpawnPointOffset().y;
-                        if (AdventureModeProgression.AdventuringType == AdventureType.Land)
-                        {
-                            spawnPosition.y += (double)StaticTerrainAltitude.AltitudeForUniversalPosition(spawnPosition);
-                            AdvLogger.LogInfo("[AdventurePatch UTILS] Land adventure height offset applied. ");
-                        }
-
-                        SpawnInstructions spawnInstructions = SpawnInstructions.IgnoreDamage | SpawnInstructions.Creative;
-                        bool isConnected = Net.IsConnected;
-                        AdvLogger.LogInfo($"[AdventurePatch UTILS] issuing spawnrequest. factiondesignid: ({worldSpecificationFactionDesign2.Id}), factionid: ({worldSpecificationFactionDesign2.Id.FactionId}), instancename:{worldSpecificationFactionDesign2.Id.FactionId.FactionInst().FactionSpec.Name}");
-                        if (isConnected)
-                        {
-                            SpawnRequest spawnRequest = SpawnRequest.CreatePlanetRequest(
-                                worldSpecificationFactionDesign2.Id,
-                                spawnPosition,
-                                r,
-                                Faction,
-                                SpawnInstructions.None);
-                            spawnRequest.SpawningInstructions = spawnInstructions;
-                            spawnRequest.SetSilent(true);
-                            SpawnRequestManager.Instance.NewSpawnRequest(spawnRequest);
+                            enemyspawncost *= 2;
+                            chancePenalty *= 0.5f;
                         }
                         else
                         {
-                            LoadHelper.SpawnAndInitialiseResourcesBlueprint(
-                                worldSpecificationFactionDesign2.Id,
-                                spawnPosition,
-                                r,
-                                Faction,
-                                new NetworkIdentityId(),
-                                spawnInstructions,
-                                null,
-                                null);
+                            enemyspawncost *= 2;
+                            chancePenalty *= 0.25f;
                         }
                     }
-               }
-           }
-       } 
+                }
+                if (design.BlueprintType == enumBlueprintType.Spacecraft)
+                {
+                    enemyspawncost *= 2;
+                    chancePenalty *= 0.5f;
+                }
+                if (enemyspawncost <= min || enemyspawncost >= max) continue;
+
+                int segment = Mathf.Clamp(Mathf.FloorToInt((actualCost - min) / segmentWidth), 0, WaveSegmentCount - 1);
+                candidates.Add(new WaveCandidate
+                {
+                    Design = design,
+                    ActualCost = actualCost,
+                    EffectiveCost = enemyspawncost,
+                    ChancePenalty = chancePenalty,
+                    Segment = segment
+                });
+            }
+            return candidates;
+        }
+
+        private static int GetTargetSegment()
+        {
+            int targetSegment = WaveSegmentCount / 2;
+            if (SpawnWaveMode.lastSpawnSegments != null && SpawnWaveMode.lastSpawnSegments.Count > 0)
+            {
+                int historyCount = Mathf.Min(SpawnWaveMode.lastSpawnSegments.Count, 3);
+                float avgSegment = 0f;
+                for (int idx = 0; idx < historyCount; idx++)
+                {
+                    avgSegment += SpawnWaveMode.lastSpawnSegments[idx];
+                }
+                avgSegment /= historyCount;
+                if (avgSegment < (2f + WaveSegmentOffset)) targetSegment = WaveSegmentCount - 2; // was low, go high
+                else if (avgSegment > WaveSegmentCount - (3f + WaveSegmentOffset)) targetSegment = 1; // was high, go low
+                else targetSegment = (WaveSegmentCount - 1) - Mathf.RoundToInt(avgSegment); // opposite side
+            }
+            return targetSegment;
+        }
+
+        private static float GetCandidateWeight(WaveCandidate candidate, int targetSegment, float difficultyFactor, bool waveMode)
+        {
+            float chanceFactor = 1f;
+            if (waveMode)
+            {
+                if (SpawnWaveMode.encounteredEnemies.Contains(candidate.Design.Name))
+                {
+                    chanceFactor *= 0.1f;
+                }
+                if (SpawnWaveMode.detectedSubmarine && candidate.Design.BlueprintType == enumBlueprintType.Submarine)
+                {
+                    chanceFactor *= 10f;
+                }
+            }
+            int distanceToTarget = Mathf.Abs(candidate.Segment - targetSegment);
+            float segmentMultiplier = 1f;
+            if (distanceToTarget == 0) segmentMultiplier = 4f;
+            else if (distanceToTarget == 1) segmentMultiplier = 3f;
+            else if (distanceToTarget == 2) segmentMultiplier = 2f;
+            else if (distanceToTarget > 2) segmentMultiplier = 3f / distanceToTarget;
+
+            float difficultyBias = 1f;
+            if (difficultyFactor < 1f)
+            {
+                difficultyBias = 1f + (1f - difficultyFactor) * (candidate.Segment / (float)WaveSegmentCount);
+            }
+            else if (difficultyFactor > 1f)
+            {
+                difficultyBias = 1f - (difficultyFactor - 1f) * (1f - candidate.Segment / (float)WaveSegmentCount);
+                difficultyBias = Mathf.Max(0.5f, difficultyBias);
+            }
+            return 0.13f * candidate.Design.AdventureModeChance * candidate.ChancePenalty * chanceFactor * difficultyBias * segmentMultiplier;
+        }
+
+        private static WaveCandidate PickWeighted(List<WaveCandidate> candidates, int targetSegment, float difficultyFactor, bool waveMode)
+        {
+            if (candidates.Count == 0) return null;
+            double total = 0.0;
+            double[] weights = new double[candidates.Count];
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                double w = GetCandidateWeight(candidates[i], targetSegment, difficultyFactor, waveMode);
+                if (double.IsNaN(w) || double.IsInfinity(w) || w < 0) w = 0;
+                weights[i] = w;
+                total += w;
+            }
+            if (total <= 0)
+            {
+                return candidates[0];
+            }
+            double roll = UnityEngine.Random.value * total;
+            double cumulative = 0.0;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                cumulative += weights[i];
+                if (roll < cumulative) return candidates[i];
+            }
+            return candidates[candidates.Count - 1];
+        }
+
+        /// <summary>
+        /// <summary>
+        /// Predetermines the enemies spawned in a kill quota wave. The candidate array (the craft which
+        /// might possibly spawn) is evaluated once; the planned enemies are then picked up front with
+        /// the usual weighted RNG. The plan is always filled to the requested count: when the candidate
+        /// pool is narrower than the quota, entries are picked again (the same enemy can repeat in the
+        /// list, but not back-to-back if another craft is available).
+        /// </summary>
+        public static List<WavePlanEntry> BuildWaveSpawnPlan(float min, float max, int maxCount, out int candidateCount)
+        {
+            List<WaveCandidate> candidates = BuildWaveCandidates(min, max);
+            candidateCount = candidates.Count;
+            List<WavePlanEntry> plan = new List<WavePlanEntry>();
+            if (candidates.Count == 0 || maxCount <= 0) return plan;
+
+            bool waveMode = ProfileManager.Instance.GetModule<AP_MConfig>().waveMode;
+            if (waveMode && ProfileManager.Instance.GetModule<AP_MConfig>().testDistribution)
+            {
+                LogDistributionTest(candidates, min, max);
+            }
+
+            float difficultyFactor = SpawnWaveMode.getDifficultyFactor();
+            if (SpawnWaveMode.lastSpawnSegments == null) SpawnWaveMode.lastSpawnSegments = new List<int>();
+
+            List<WaveCandidate> remaining = new List<WaveCandidate>(candidates);
+            for (int i = 0; i < maxCount; i++)
+            {
+                if (remaining.Count == 0)
+                {
+                    // Candidate pool narrower than the quota: refill it (repeats allowed) but avoid
+                    // picking the same enemy twice in a row while another option exists.
+                    remaining = new List<WaveCandidate>(candidates);
+                    if (remaining.Count > 1 && plan.Count > 0)
+                    {
+                        string lastName = plan[plan.Count - 1].Design?.Name;
+                        List<WaveCandidate> filtered = remaining.Where(c => c.Design == null || c.Design.Name != lastName).ToList();
+                        if (filtered.Count > 0) remaining = filtered;
+                    }
+                }
+                int targetSegment = GetTargetSegment();
+                WaveCandidate pick = PickWeighted(remaining, targetSegment, difficultyFactor, waveMode);
+                if (pick == null) break;
+                plan.Add(new WavePlanEntry { Design = pick.Design, Cost = pick.ActualCost });
+                remaining.Remove(pick);
+                SpawnWaveMode.lastSpawnSegments.Insert(0, pick.Segment);
+                if (SpawnWaveMode.lastSpawnSegments.Count > 5)
+                {
+                    SpawnWaveMode.lastSpawnSegments.RemoveAt(SpawnWaveMode.lastSpawnSegments.Count - 1);
+                }
+                if (waveMode)
+                {
+                    SpawnWaveMode.encounteredEnemies.Add(pick.Design.Name);
+                }
+            }
+            AdvLogger.LogInfo($"[AdventurePatch UTILS] Predetermined {plan.Count} wave enemies from {candidates.Count} candidate craft (requested {maxCount}).");
+            return plan;
+        }
+
+        private static void LogDistributionTest(List<WaveCandidate> candidates, float min, float max)
+        {
+            try
+            {
+                int[] segmentCounts = new int[WaveSegmentCount];
+                Dictionary<string, int> nameCounts = new Dictionary<string, int>();
+                List<WaveCandidate> pool = new List<WaveCandidate>(candidates);
+                List<int> history = new List<int>();
+                float difficultyFactor = SpawnWaveMode.getDifficultyFactor();
+                bool waveMode = ProfileManager.Instance.GetModule<AP_MConfig>().waveMode;
+                int picks = 0;
+                for (int i = 0; i < 1000; i++)
+                {
+                    int targetSegment = history.Count > 0
+                        ? ((WaveSegmentCount - 1) - history[0])
+                        : WaveSegmentCount / 2;
+                    WaveCandidate pick = PickWeighted(pool, targetSegment, difficultyFactor, waveMode);
+                    if (pick == null) break;
+                    picks++;
+                    segmentCounts[pick.Segment]++;
+                    string name = pick.Design.Name ?? "?";
+                    nameCounts[name] = nameCounts.TryGetValue(name, out int c) ? c + 1 : 1;
+                    history.Insert(0, pick.Segment);
+                    if (history.Count > 3) history.RemoveAt(history.Count - 1);
+                }
+                AdvLogger.LogInfo($"[AdventurePatch UTILS] TEST distribution: {picks} simulated picks from {candidates.Count} candidates in {min:F0}..{max:F0}");
+                for (int i = 0; i < WaveSegmentCount; i++)
+                {
+                    AdvLogger.LogInfo($"[AdventurePatch UTILS] TEST segment {i}: {segmentCounts[i]} ({(picks > 0 ? segmentCounts[i] * 100f / picks : 0f):F1}%)");
+                }
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch UTILS] Distribution test failed: {ex.Message}");
+            }
+        }
+
+        private static bool CanSpawnWithinLimits()
+        {
+            uint enemycount = 0;
+            float enemyvolume = 0f;
+            for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
+            {
+                MainConstruct mainConstruct = StaticConstructablesManager.Constructables[i];
+                if (mainConstruct != null && mainConstruct.GetTeam() != GAME_STATE.MyTeam)
+                {
+                    enemycount++;
+                    enemyvolume += mainConstruct.AllBasics.VolumeAliveUsed;
+                }
+            }
+            var config = ProfileManager.Instance.GetModule<AP_MConfig>();
+            return enemycount < config.MaxEnemyCount && enemyvolume < config.MaxEnemyVolume;
+        }
+
+        /// <summary>
+        /// Spawns one enemy whose blueprint cost lies within the given range by selecting a candidate
+        /// live (used by survive mode). Returns true when a spawn was issued.
+        /// </summary>
+        public static bool SpawnEnemyCostRange(float min, float max)
+        {
+            if (!CanSpawnWithinLimits()) return false;
+            var config = ProfileManager.Instance.GetModule<AP_MConfig>();
+            if (config.waveMode && SpawnWaveMode.detectedSubmarine)
+            {
+                min *= 1.3f;
+                max *= 1.3f;
+                AdvLogger.LogInfo("[AdventurePatch UTILS] increased min/max cost by 30% because the player uses submarines ");
+            }
+            List<WaveCandidate> candidates = BuildWaveCandidates(min, max);
+            if (candidates.Count == 0)
+            {
+                AdvLogger.LogInfo("[AdventurePatch UTILS] no candidate craft in the current cost range.");
+                return false;
+            }
+            if (SpawnWaveMode.lastSpawnSegments == null) SpawnWaveMode.lastSpawnSegments = new List<int>();
+            int targetSegment = GetTargetSegment();
+            WaveCandidate pick = PickWeighted(candidates, targetSegment, SpawnWaveMode.getDifficultyFactor(), config.waveMode);
+            if (pick == null) return false;
+            SpawnWaveMode.lastSpawnSegments.Insert(0, pick.Segment);
+            if (SpawnWaveMode.lastSpawnSegments.Count > 5)
+            {
+                SpawnWaveMode.lastSpawnSegments.RemoveAt(SpawnWaveMode.lastSpawnSegments.Count - 1);
+            }
+            if (config.waveMode)
+            {
+                SpawnWaveMode.encounteredEnemies.Add(pick.Design.Name);
+            }
+            return SpawnEnemyDesign(pick.Design, min, max);
+        }
+
+        /// <summary>Issues the spawn for an already selected design (used by the wave plan and live selection).</summary>
+        public static bool SpawnEnemyDesign(WorldSpecificationFactionDesign design, float min, float max)
+        {
+            if (design == null) return false;
+            if (!CanSpawnWithinLimits())
+            {
+                AdvLogger.LogInfo("[AdventurePatch UTILS] spawn blocked by enemy count or volume limit.");
+                return false;
+            }
+            try
+            {
+                var config = ProfileManager.Instance.GetModule<AP_MConfig>();
+                ObjectId Faction = design.Id.FactionId;
+                if (config.waveMode)
+                {
+                    if (SpawnWaveMode.factionToSpawn == null)
+                    {
+                        SpawnWaveMode.factionToSpawn = design.Id.FactionId;
+                    }
+                    else
+                    {
+                        Faction = SpawnWaveMode.factionToSpawn;
+                    }
+                }
+                AdvLogger.LogInfo($"[AdventurePatch UTILS] An enemy has been selected. the cost is: {design.GetBlueprintFile().MaterialCost:F2} with min: {min:F2} and max: {max:F2}.");
+                float bonusDistance = config.SpawnBonusDistance;
+                float minimumSpawnRange = config.MinimumSpawnrange;
+                float spawnrange = Mathf.Max(design.DesiredEngagementRange + bonusDistance, minimumSpawnRange);
+                Quaternion r = InstanceSpecification.i.Adventure.PrimaryForce.C.myTransform.rotation;
+                r = Angles.RemoveRollAndPitch(r);
+                int enemies = GetEnemyCount();
+                int multiplier = Math.Max(10 + enemies * 5, 20);
+                if (design.CSI.TopSpeed * multiplier > spawnrange)
+                {
+                    spawnrange = design.CSI.TopSpeed * multiplier * 1.5f;
+                    spawnrange = Math.Min(spawnrange, 4000);
+                    AdvLogger.LogInfo($"[AdventurePatch UTILS] A fast craft has been shifted back, to allow the player some more breathing room. new spawnrange: {spawnrange}");
+                }
+                if (config.waveMode)
+                {
+                    SpawnWaveMode.NotifyEnemySpawnRange(spawnrange);
+                }
+                Vector3d spawnPosition = FindAPointInFrontOfPrimaryForce(spawnrange, out r);
+                spawnPosition.y = (double)design.GetRandomSpawnPointOffset().y;
+                if (AdventureModeProgression.AdventuringType == AdventureType.Land)
+                {
+                    spawnPosition.y += (double)StaticTerrainAltitude.AltitudeForUniversalPosition(spawnPosition);
+                    AdvLogger.LogInfo("[AdventurePatch UTILS] Land adventure height offset applied. ");
+                }
+                SpawnInstructions spawnInstructions = SpawnInstructions.IgnoreDamage | SpawnInstructions.Creative;
+                AdvLogger.LogInfo($"[AdventurePatch UTILS] issuing spawnrequest. factiondesignid: ({design.Id}), factionid: ({design.Id.FactionId}), instancename:{design.Id.FactionId.FactionInst().FactionSpec.Name}");
+                if (Net.IsConnected)
+                {
+                    SpawnRequest spawnRequest = SpawnRequest.CreatePlanetRequest(
+                        design.Id,
+                        spawnPosition,
+                        r,
+                        Faction,
+                        SpawnInstructions.None);
+                    spawnRequest.SpawningInstructions = spawnInstructions;
+                    spawnRequest.SetSilent(true);
+                    SpawnRequestManager.Instance.NewSpawnRequest(spawnRequest);
+                }
+                else
+                {
+                    LoadHelper.SpawnAndInitialiseResourcesBlueprint(
+                        design.Id,
+                        spawnPosition,
+                        r,
+                        Faction,
+                        new NetworkIdentityId(),
+                        spawnInstructions,
+                        null,
+                        null);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch UTILS] SpawnEnemyDesign failed: {ex.Message}");
+                return false;
+            }
+        }
     }
 }

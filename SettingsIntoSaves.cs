@@ -1,4 +1,5 @@
 ﻿using Assets.Scripts.Persistence;
+using BrilliantSkies.Core;
 using BrilliantSkies.Core.Logger;
 using BrilliantSkies.Ftd.Modes.MainMenu.Ui;
 using BrilliantSkies.Ftd.Persistence.PlanetFileSaving;
@@ -164,10 +165,14 @@ namespace AdventurePatch
         public bool waveMode { get; set; } = false;
         public bool challengeMode { get; set; } = false;
         public float waveDuration { get; set; } = 360f;
+        public bool waveKillQuota { get; set; } = false;
         public float spawnDelayWave { get; set; } = 15f;
         public int difficultyLevel { get; set; } = 0;
         public bool autoIncreaseDifficulty { get; set; } = false;
         public float autoIncreaseTime { get; set; } = 30f;
+        public int autoIncreaseAmount { get; set; } = 5;
+        public bool childLock { get; set; } = true;
+        public bool disableTeleportLimits { get; set; } = false;
         public int bonusStartingMaterial { get; set; } = 0;
 
         // Wave runtime state - just the current wave number
@@ -213,10 +218,14 @@ namespace AdventurePatch
                 waveMode = config.waveMode,
                 challengeMode = config.challengeMode,
                 waveDuration = config.waveDuration,
+                waveKillQuota = config.waveKillQuota,
                 spawnDelayWave = config.spawnDelay,
                 difficultyLevel = config.difficultyLevel,
                 autoIncreaseDifficulty = config.autoIncreaseDifficulty,
                 autoIncreaseTime = config.autoIncreaseTime,
+                autoIncreaseAmount = config.autoIncreaseAmount,
+                childLock = config.childLock,
+                disableTeleportLimits = config.disableTeleportLimits,
                 bonusStartingMaterial = config.bonusStartingMaterial,
                 CurrentWaveNumber = SpawnWaveMode.getWaveCount()
             };
@@ -259,10 +268,14 @@ namespace AdventurePatch
             config.waveMode = this.waveMode;
             config.challengeMode = this.challengeMode;
             config.waveDuration = this.waveDuration;
+            config.waveKillQuota = this.waveKillQuota;
             config.spawnDelay = this.spawnDelayWave;
             config.difficultyLevel = this.difficultyLevel;
             config.autoIncreaseDifficulty = this.autoIncreaseDifficulty;
             config.autoIncreaseTime = this.autoIncreaseTime;
+            config.autoIncreaseAmount = this.autoIncreaseAmount;
+            config.childLock = this.childLock;
+            config.disableTeleportLimits = this.disableTeleportLimits;
             config.bonusStartingMaterial = this.bonusStartingMaterial;
             AdvLogger.LogInfo("Restored settings, trying to restore wave number now.");
             // Restore the wave count
@@ -322,8 +335,20 @@ namespace AdventurePatch
 
                     if (saveData != null)
                     {
+                        // Loading a save that was written during wave mode: remember the current
+                        // (pre-load) settings first, so leaving wave mode later restores the user's
+                        // own values instead of the wave-mode overrides stored in the save.
+                        if (saveData.waveMode) SpawnWaveMode.SnapshotWaveSettingsIfNeeded();
+
                         saveData.ApplyToConfig(config);
                         AdvLogger.LogInfo($"[AdventurePatch] Loaded settings for adventure {adventureId}");
+
+                        // The host's settings just changed to this adventure's values; pass them on to
+                        // modded clients so everyone plays with the same configuration.
+                        if (Net.IsServer)
+                        {
+                            AP_SyncRpc.SendSettingsToClients();
+                        }
 
                         // Notify user that settings were loaded
                         //GuiPopUp.Instance.Add(new PopupInfo(
@@ -424,6 +449,7 @@ namespace AdventurePatch
                 if (config != null)
                 {
                     if (config.waveMode) SpawnWaveMode.StopWaveMode();
+                    SpawnWaveMode.DiscardWaveSettingsSnapshot();
                     AdventureSaveManager.RestoreBackupSettings(config);
                 }
             }

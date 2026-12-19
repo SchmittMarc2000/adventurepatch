@@ -8,8 +8,10 @@ using BrilliantSkies.Ftd.Constructs.Modules.All.FireDamage;
 using BrilliantSkies.Ftd.Constructs.Modules.Main.Storage;
 using BrilliantSkies.Ftd.Multiplayer.NetworkCommunication;
 using BrilliantSkies.Ftd.Planets;
+using BrilliantSkies.Ftd.Planets.Factions.Designs;
 using BrilliantSkies.Ftd.Planets.Instances;
 using BrilliantSkies.Ftd.Planets.Instances.Adventure;
+using BrilliantSkies.Ftd.Planets.Instances.Factions;
 using BrilliantSkies.PlayerProfiles;
 using BrilliantSkies.Ui.Special.InfoStore;
 using NetInfrastructure;
@@ -18,6 +20,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.Contracts;
 using System.IO;
+using System.Reflection;
 using UnityEngine;
 using Random = System.Random;
 
@@ -34,6 +37,32 @@ namespace AdventurePatch
         private static float spawnDelay = 15f;
         private static int enemiesKilled = 0;
         private static int enemiesToSpawn = 20;
+        private static int enemiesSpawnedThisWave = 0;
+        // Kill quota mode wave plan: the enemies for the wave are predetermined at wave start.
+        // Holds the remaining (not yet spawned) entries.
+        private static List<AdventurePatchUtils.WavePlanEntry> plannedSpawnList;
+        // Kill quota win condition is based on the wave's total enemy material budget: the budget is
+        // the sum of the planned enemies' costs, computed at wave start. The round is won once the
+        // material cost of destroyed enemy craft reaches the required share of that budget.
+        private static float waveEnemyBudget = 0f;
+        private static float destroyedEnemyCost = 0f;
+        private static float requiredDestroyedCost = 0f;
+        private static float waveKillFraction = 0.5f;
+        // Material cost of each tracked enemy craft, captured when the craft is first tracked.
+        private static readonly Dictionary<MainConstruct, float> enemyCraftCosts = new Dictionary<MainConstruct, float>();
+        // false = Survive X seconds (hack and slay), true = kill quota mode.
+        // Captured from the config when a wave starts so mid-wave changes apply to the next wave.
+        private static bool killQuotaMode = false;
+        private const float QuotaNotificationInterval = 60f;
+        // Out-of-combat timeout: starts after the last enemy of the wave has been spawned and only
+        // progresses while no damage is being dealt to any construct.
+        private const float QuotaModeNoCombatLimitSeconds = 300f;
+        private static float lastQuotaNotificationTime;
+        // Set from Block.ApplyDamage (may run on other threads); consumed on the main thread in Update.
+        private static volatile bool _combatDamageSeen;
+        private static float lastCombatTime;
+        // Largest spawn distance used by an enemy spawn in the current wave (for the "too far away" check).
+        private static float maxWaveSpawnRange;
         private static int currentWave = 0;
         private static bool isWaveActive = false;
         private static int difficultyLevel = -1;
@@ -60,6 +89,81 @@ namespace AdventurePatch
         private Coroutine spawnCoroutine;
         private static float waveStartTime;
         public static List<int> lastSpawnSegments;
+
+        // Wave mode temporarily overrides several persistent settings (spawn caps, distances,
+        // resource zone values, ...). The values from before the first wave are snapshotted here
+        // and restored automatically once wave mode is turned off, so nothing leaks into normal
+        // gameplay (where e.g. a lowered MaxEnemyCount would silently block natural spawns).
+        private class WaveSettingsSnapshot
+        {
+            public bool ForceEnemySpawns;
+            public bool MaterialScaling;
+            public bool EnemySpawnDistancePatch;
+            public bool OverrideSpawnDifficulty;
+            public bool EnableCustomEncounters;
+            public bool ResourceZoneDiffScaling;
+            public float MinimumSpawnrange;
+            public float BonusMaterialPerDifficultyLevel;
+            public uint MaxEnemyCount;
+            public int ResourceZoneBaseMaterial;
+            public int ResourceZoneClampedDrainTime;
+        }
+        private static WaveSettingsSnapshot _preWaveSettings;
+
+        public static void SnapshotWaveSettingsIfNeeded()
+        {
+            if (_preWaveSettings != null) return;
+            var config = ProfileManager.Instance?.GetModule<AP_MConfig>();
+            if (config == null) return;
+            _preWaveSettings = new WaveSettingsSnapshot
+            {
+                ForceEnemySpawns = config.ForceEnemySpawns,
+                MaterialScaling = config.MaterialScaling,
+                EnemySpawnDistancePatch = config.EnemySpawnDistancePatch,
+                OverrideSpawnDifficulty = config.OverrideSpawnDifficulty,
+                EnableCustomEncounters = config.EnableCustomEncounters,
+                ResourceZoneDiffScaling = config.ResourceZoneDiffScaling,
+                MinimumSpawnrange = config.MinimumSpawnrange,
+                BonusMaterialPerDifficultyLevel = config.BonusMaterialPerDifficultyLevel,
+                MaxEnemyCount = config.MaxEnemyCount,
+                ResourceZoneBaseMaterial = config.ResourceZoneBaseMaterial,
+                ResourceZoneClampedDrainTime = config.ResourceZoneClampedDrainTime
+            };
+        }
+
+        /// <summary>Restores the settings wave mode overwrote, once wave mode is no longer active. Cheap no-op otherwise.</summary>
+        public static void RestoreWaveSettingsIfExited()
+        {
+            if (_preWaveSettings == null) return;
+            var config = ProfileManager.Instance?.GetModule<AP_MConfig>();
+            if (config == null || config.waveMode) return;
+            try
+            {
+                config.ForceEnemySpawns = _preWaveSettings.ForceEnemySpawns;
+                config.MaterialScaling = _preWaveSettings.MaterialScaling;
+                config.EnemySpawnDistancePatch = _preWaveSettings.EnemySpawnDistancePatch;
+                config.OverrideSpawnDifficulty = _preWaveSettings.OverrideSpawnDifficulty;
+                config.EnableCustomEncounters = _preWaveSettings.EnableCustomEncounters;
+                config.ResourceZoneDiffScaling = _preWaveSettings.ResourceZoneDiffScaling;
+                config.MinimumSpawnrange = _preWaveSettings.MinimumSpawnrange;
+                config.BonusMaterialPerDifficultyLevel = _preWaveSettings.BonusMaterialPerDifficultyLevel;
+                config.MaxEnemyCount = _preWaveSettings.MaxEnemyCount;
+                config.ResourceZoneBaseMaterial = _preWaveSettings.ResourceZoneBaseMaterial;
+                config.ResourceZoneClampedDrainTime = _preWaveSettings.ResourceZoneClampedDrainTime;
+                AdvLogger.LogInfo("[AdventurePatch Wavemode] Wave mode ended: restored the settings it overwrote.");
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Failed to restore wave mode settings: {ex.Message}");
+            }
+            _preWaveSettings = null;
+        }
+
+        /// <summary>Forgets the snapshot without restoring (used when leaving a game, so stale values never carry into the next one).</summary>
+        public static void DiscardWaveSettingsSnapshot()
+        {
+            _preWaveSettings = null;
+        }
         public enum WaveType
         {
             Normal,
@@ -108,9 +212,103 @@ namespace AdventurePatch
             CleanupWave();
         }
 
+        /// <summary>Difficulty factor from the Danger Level: 1 = easiest (1.20), 5 = even (1.00), 10 = hardest (0.75).</summary>
+        public static float DifficultyFactorForLevel(int level)
+        {
+            return 1f + ((5 - level) * 0.05f);
+        }
+
+        /// <summary>
+        /// Smooth fit for the seconds of wave duration per scheduled enemy based on the effective team
+        /// cost (team cost adjusted by the Difficulty Factor). Anchors: 18s baseline (lower bound),
+        /// ~30s at 200k, 45s at 400k, 60s at 800k+, smoothly interpolated with a monotone cubic.
+        /// </summary>
+        public static float SecondsPerEnemy(float effectiveTeamCost)
+        {
+            const float x0 = 0f, x1 = 200000f, x2 = 400000f, x3 = 800000f;
+            const float y0 = 18f, y1 = 30f, y2 = 45f, y3 = 60f;
+            if (effectiveTeamCost <= x0) return y0;
+            if (effectiveTeamCost >= x3) return y3;
+
+            // Monotone cubic Hermite (PCHIP) slopes; flat ends for the lower bound and the 800k+ cap.
+            float d1 = (y1 - y0) / (x1 - x0);
+            float d2 = (y2 - y1) / (x2 - x1);
+            float d3 = (y3 - y2) / (x3 - x2);
+            float m1 = 2f * d1 * d2 / (d1 + d2);
+            float h2 = x2 - x1;
+            float h3 = x3 - x2;
+            float w1 = 2f * h3 + h2;
+            float w2 = h3 + 2f * h2;
+            float m2 = (w1 + w2) / (w1 / d2 + w2 / d3);
+
+            if (effectiveTeamCost < x1) return Hermite(effectiveTeamCost, x0, y0, x1, y1, 0f, m1);
+            if (effectiveTeamCost < x2) return Hermite(effectiveTeamCost, x1, y1, x2, y2, m1, m2);
+            return Hermite(effectiveTeamCost, x2, y2, x3, y3, m2, 0f);
+        }
+
+        private static float Hermite(float x, float xA, float yA, float xB, float yB, float mA, float mB)
+        {
+            float h = xB - xA;
+            float t = Mathf.Clamp01((x - xA) / h);
+            float t2 = t * t;
+            float t3 = t2 * t;
+            float h00 = 2f * t3 - 3f * t2 + 1f;
+            float h10 = t3 - 2f * t2 + t;
+            float h01 = -2f * t3 + 3f * t2;
+            float h11 = t3 - t2;
+            return h00 * yA + h10 * h * mA + h01 * yB + h11 * h * mB;
+        }
+
+        /// <summary>
+        /// Number of enemies scheduled for a kill quota wave: always 5, plus one per
+        /// SecondsPerEnemy(effectiveTeamCost) of wave duration. In this mode the Difficulty Factor is
+        /// applied inversely compared to the rest of the wave mode: it is multiplied into the team
+        /// cost, so harder Danger Levels (factor &lt; 1) reduce the effective cost and increase the
+        /// total count, while easier levels (factor &gt; 1) reduce it. The enemy cost band still uses
+        /// the normal 1/factor scaling, so harder waves face more and costlier enemies.
+        /// </summary>
+        public static int ComputeQuotaCount(float duration, float teamCost, int dangerLevel)
+        {
+            float factor = DifficultyFactorForLevel(dangerLevel);
+            float effectiveTeamCost = factor > 0f ? teamCost * factor : teamCost;
+            float secondsPerEnemy = SecondsPerEnemy(effectiveTeamCost);
+            int extra = Mathf.Max(0, Mathf.RoundToInt(duration / secondsPerEnemy));
+            return 5 + extra;
+        }
+
+        /// <summary>
+        /// Share of the wave's total enemy material budget that has to be destroyed before the round is
+        /// won. Higher difficulty forces a higher percentage: 50% at Danger Level 1 up to 90% at Danger Level 10.
+        /// </summary>
+        public static float KillFractionForDifficulty(int dangerLevel)
+        {
+            float t = Mathf.Clamp01((Mathf.Clamp(dangerLevel, 1, 10) - 1) / 9f);
+            return Mathf.Lerp(0.5f, 0.9f, t);
+        }
+
+        /// <summary>Called from the Block.ApplyDamage hook whenever any block takes damage (thread-safe).</summary>
+        public static void NotifyCombatDamage()
+        {
+            _combatDamageSeen = true;
+        }
+
+        /// <summary>Records the spawn distance used for an enemy spawn in the current wave.</summary>
+        public static void NotifyEnemySpawnRange(float range)
+        {
+            if (range > maxWaveSpawnRange) maxWaveSpawnRange = range;
+        }
+
         private void Update()
         {
             if (!isWaveActive) return;
+
+            // Any block damage (any team, any damage type) counts as combat and resets the
+            // out-of-combat timeout.
+            if (_combatDamageSeen)
+            {
+                _combatDamageSeen = false;
+                lastCombatTime = Time.time;
+            }
 
             List<MainConstruct> deadEnemies = new List<MainConstruct>();
             foreach (var enemy in activeEnemies)
@@ -134,30 +332,71 @@ namespace AdventurePatch
                     deadEnemies.Add(enemy);
                 }
             }
-            int waveremain = (int)WaveTimeRemaining;
-            int displayTime = (waveremain / 10) * 10 + 10;
-            waveCompletion = waveDuration / (Time.time - waveStartTime);
-            if ((waveremain < 30) && (waveremain % 5 == 0) && (lastMessageTime != displayTime))
+            // Pick up enemies that appeared after TrackNewestEnemy ran (e.g. async spawn requests
+            // in multiplayer), so their destruction is counted as a kill.
+            for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
             {
-                NetworkedInfoStore.Add($"Remaining Wave Time: {displayTime }s",5);
-                lastMessageTime = displayTime;
-            } else if (waveremain % 10 == 0 && (lastMessageTime != displayTime))
+                var construct = StaticConstructablesManager.Constructables[i];
+                if (construct != null && construct.GetTeam() != GAME_STATE.MyTeam && !activeEnemies.Contains(construct))
+                {
+                    TrackEnemy(construct);
+                }
+            }
+            if (!killQuotaMode)
             {
-                NetworkedInfoStore.Add($"Remaining Wave Time: {displayTime}s",10);
-                lastMessageTime = displayTime;
+                int waveremain = (int)WaveTimeRemaining;
+                int displayTime = (waveremain / 10) * 10 + 10;
+                waveCompletion = Mathf.Clamp01((Time.time - waveStartTime) / Mathf.Max(1f, waveDuration));
+                if ((waveremain < 30) && (waveremain % 5 == 0) && (lastMessageTime != displayTime))
+                {
+                    NetworkedInfoStore.Add($"Remaining Wave Time: {displayTime }s",5);
+                    lastMessageTime = displayTime;
+                } else if (waveremain % 10 == 0 && (lastMessageTime != displayTime))
+                {
+                    NetworkedInfoStore.Add($"Remaining Wave Time: {displayTime}s",10);
+                    lastMessageTime = displayTime;
+                }
+            }
+            else
+            {
+                waveCompletion = requiredDestroyedCost > 0f ? Mathf.Clamp01(destroyedEnemyCost / requiredDestroyedCost) : 0f;
+                // Modded players see the HUD progress bar instead of the notification; vanilla players
+                // get the text notification at most once per minute, or immediately on a kill (below).
+                if (Time.time - lastQuotaNotificationTime >= QuotaNotificationInterval)
+                {
+                    lastQuotaNotificationTime = Time.time;
+                    NotifyVanillaProgress();
+                }
             }
             
 
             foreach (var deadEnemy in deadEnemies)
             {
                 activeEnemies.Remove(deadEnemy);
-                enemiesKilled++;
-                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Enemy destroyed! {deadEnemy.GetName()}");
-
-                if (enemiesKilled % 5 == 0) // Every 5 kills
+                float killedCost;
+                if (enemyCraftCosts.TryGetValue(deadEnemy, out killedCost))
                 {
-                    NetworkedInfoStore.Add($"{enemiesKilled} enemies defeated! Waveprogress: {(int)(waveCompletion*100)}%", 2f);
+                    enemyCraftCosts.Remove(deadEnemy);
+                    destroyedEnemyCost += killedCost;
                 }
+                enemiesKilled++;
+                lastCombatTime = Time.time;
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Enemy destroyed! {deadEnemy.GetName()} (cost {killedCost:F0}, destroyed budget {destroyedEnemyCost:F0}/{waveEnemyBudget:F0})");
+            }
+            if (killQuotaMode && deadEnemies.Count > 0)
+            {
+                // A destroyed enemy triggers the progress notification immediately.
+                lastQuotaNotificationTime = Time.time;
+                NotifyVanillaProgress();
+            }
+            if (killQuotaMode)
+            {
+                // Update (and on the server broadcast) the HUD progress bar state.
+                WaveProgressBar.SetHostState(true, GetWinProgressPercent(), currentWave);
+            }
+            if (!killQuotaMode && enemiesKilled % 5 == 0 && enemiesKilled > 0)
+            {
+                NetworkedInfoStore.Add($"{enemiesKilled} enemies defeated! Waveprogress: {(int)(waveCompletion*100)}%", 2f);
             }
             checkSubmarine();
             int enemyCount = AdventurePatchUtils.GetEnemyCount();
@@ -172,17 +411,93 @@ namespace AdventurePatch
             }
 
             timeInWave = (int)(Time.time - waveStartTime);
-            if (timeInWave >= waveDuration)
+            if (killQuotaMode)
+            {
+                // The round is won once the material cost of destroyed enemy craft reaches the required
+                // share of the wave's total enemy budget (50% at Danger Level 1 up to 90% at level 10).
+                // Unspawned entries of the predetermined wave plan are cut when the round ends.
+                if (requiredDestroyedCost > 0f && destroyedEnemyCost >= requiredDestroyedCost)
+                {
+                    CompleteWave();
+                }
+                else if (enemiesSpawnedThisWave >= enemiesToSpawn && enemyCount == 0 && Time.time - lastEnemySpawn > 5f)
+                {
+                    // Fallback: everything spawned and destroyed (the short delay after the last spawn
+                    // gives async spawn requests time to appear before an empty field counts).
+                    CompleteWave();
+                }
+                else if (enemiesSpawnedThisWave >= enemiesToSpawn
+                         && Time.time - Mathf.Max(lastEnemySpawn, lastCombatTime) >= QuotaModeNoCombatLimitSeconds)
+                {
+                    // Out-of-combat timeout: starts after the last enemy of the wave was spawned and only
+                    // progresses while no damage is being dealt to any construct.
+                    NetworkedInfoStore.Add($"Round ended: no combat for {QuotaModeNoCombatLimitSeconds / 60f:0} minutes after the last spawn.", 5f);
+                    AdvLogger.LogInfo($"[AdventurePatch Wavemode] Quota wave {currentWave} ended: no combat for {QuotaModeNoCombatLimitSeconds}s after the last spawn.");
+                    CompleteWave();
+                }
+                else if (AreAllEnemiesTooFarFromPlayer())
+                {
+                    NetworkedInfoStore.Add("Round ended: enemies moved too far away.", 5f);
+                    AdvLogger.LogInfo($"[AdventurePatch Wavemode] Quota wave {currentWave} ended because all enemies are further than 2x spawn range away.");
+                    CompleteWave();
+                }
+            }
+            else if (timeInWave >= waveDuration)
             {
                 CompleteWave();
+            }
+        }
+
+        /// <summary>True when there is at least one living enemy and every living enemy is further than 2x the spawn range from the player.</summary>
+        private static bool AreAllEnemiesTooFarFromPlayer()
+        {
+            try
+            {
+                // Only judge enemy positions once the whole wave has spawned in; before that later spawns are still pending.
+                if (enemiesSpawnedThisWave < enemiesToSpawn) return false;
+                // Give async spawn requests time to appear and settle before judging distances.
+                if (Time.time - lastEnemySpawn < 5f) return false;
+                var adventure = InstanceSpecification.i?.Adventure;
+                if (adventure == null || adventure.PrimaryForce == null) return false;
+                var config = ProfileManager.Instance?.GetModule<AP_MConfig>();
+                if (config == null || config.MinimumSpawnrange <= 0f) return false;
+                // Use the largest spawn distance actually used this wave so far from the player (a design's
+                // engagement range or the fast-craft shift can exceed the configured minimum spawn range).
+                float spawnRange = Mathf.Max(maxWaveSpawnRange, config.MinimumSpawnrange);
+                float maxDistance = spawnRange * 2f;
+                Vector3 playerPosition = adventure.PrimaryForcePosition;
+                bool anyEnemy = false;
+                for (int i = 0; i < activeEnemies.Count; i++)
+                {
+                    var enemy = activeEnemies[i];
+                    if (enemy == null || enemy.Destroyed) continue;
+                    if (enemy.State == enumConstructableState.scrapping) continue;
+                    anyEnemy = true;
+                    if (Vector3.Distance(enemy.MainThreadPosition, playerPosition) <= maxDistance)
+                    {
+                        return false;
+                    }
+                }
+                return anyEnemy;
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Enemy distance check failed: {ex.Message}");
+                return false;
             }
         }
 
         // Public API
         public static void StartWaveMode()
         {
-            if(!ProfileManager.Instance.GetModule<AP_MConfig>().waveMode) { return; }
-            if(!Net.IsClient) Instance.StartWave();
+            try { 
+            
+                if (!ProfileManager.Instance.GetModule<AP_MConfig>().waveMode) { return; }
+                if (!Net.IsClient) Instance.StartWave();
+            } catch
+            {
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Unable to start Wavemode");
+            }
         }
 
         public static void StopWaveMode()
@@ -210,7 +525,9 @@ namespace AdventurePatch
         }
         private void StartWave()
         {
-            
+            // Remember the user's settings before wave mode overwrites them (restored when the mode is turned off).
+            SnapshotWaveSettingsIfNeeded();
+
             if (Net.IsClient) return;
             factionToSpawn = null; //clear faction
             detectedSubmarine = false;
@@ -222,44 +539,105 @@ namespace AdventurePatch
 
             updateSettings();
             if (isWaveActive) return;
+            var config = ProfileManager.Instance.GetModule<AP_MConfig>();
             currentWave++;
             enemiesKilled = 0;
+            enemiesSpawnedThisWave = 0;
+            plannedSpawnList = null;
+            waveEnemyBudget = 0f;
+            destroyedEnemyCost = 0f;
+            requiredDestroyedCost = 0f;
+            waveKillFraction = 0.5f;
+            enemyCraftCosts.Clear();
+            killQuotaMode = config.waveKillQuota;
             activeEnemies.Clear();
             isWaveActive = true;
             waveStartTime = Time.time;
+            lastQuotaNotificationTime = Time.time;
+            _combatDamageSeen = false;
+            lastCombatTime = Time.time;
+            maxWaveSpawnRange = 0f;
             chooseWaveEncounter();
+
+            if (killQuotaMode)
+            {
+                float factor = DifficultyFactorForLevel(config.difficultyLevel);
+                // Kill quota mode applies the Difficulty Factor inversely: multiplying it into the
+                // team cost increases the enemy count at harder levels (factor < 1) and reduces it at
+                // easier levels, while the cost band still scales by 1/factor (costlier enemies).
+                float effectiveTeamCost = factor > 0f ? playerTeamCost * factor : playerTeamCost;
+                int quotaRequest = ComputeQuotaCount(waveDuration, playerTeamCost, config.difficultyLevel);
+                plannedSpawnList = AdventurePatchUtils.BuildWaveSpawnPlan(minCost, maxCost, quotaRequest, out int candidateCount);
+                if (plannedSpawnList.Count > 0)
+                {
+                    // The plan is filled to the quota; if the candidate pool is narrower than the
+                    // quota it repeats picks instead of shrinking the wave.
+                    enemiesToSpawn = plannedSpawnList.Count;
+                    // Total budget for the enemies in this wave (cost of every enemy to be spawned),
+                    // calculated once at wave start.
+                    for (int i = 0; i < plannedSpawnList.Count; i++)
+                    {
+                        waveEnemyBudget += plannedSpawnList[i].Cost;
+                    }
+                }
+                else
+                {
+                    // No eligible candidates: fall back to live selection for this wave.
+                    plannedSpawnList = null;
+                    enemiesToSpawn = quotaRequest;
+                    AdvLogger.LogInfo("[AdventurePatch Wavemode] No candidate craft for the wave plan; falling back to live enemy selection.");
+                }
+                waveKillFraction = KillFractionForDifficulty(config.difficultyLevel);
+                requiredDestroyedCost = waveEnemyBudget * waveKillFraction;
+                WaveProgressBar.SetHostState(true, 0, currentWave);
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Kill Quota plan: {enemiesToSpawn} scheduled ({candidateCount} candidates, requested {quotaRequest}, team cost {playerTeamCost:F0}, effective {effectiveTeamCost:F0}, {SecondsPerEnemy(effectiveTeamCost):F1}s/enemy), enemy budget {waveEnemyBudget:F0} materials, need {waveKillFraction * 100f:F0}% ({requiredDestroyedCost:F0} materials) destroyed.");
+            }
+            else
+            {
+                enemiesToSpawn = 20;
+                WaveProgressBar.SetHostState(false, 0, currentWave);
+            }
             
             ProfileManager.Instance.GetModule<AP_MConfig>().MaxEnemyCount = (uint)maxConcurrentEnemies;
             if (waveCoroutine != null) StopCoroutine(waveCoroutine);
             waveCoroutine = StartCoroutine(WaveCoroutine());
             OnWaveStart?.Invoke(currentWave);
-            AdvLogger.LogInfo($"[AdventurePatch Wavemode] Wave {currentWave} started! Spawn {enemiesToSpawn} enemies over {waveDuration}s");
-            NetworkedInfoStore.Add($"Wave {currentWave} Started! Defeat enemies and survive {waveDuration}s", 5f);
+            if (killQuotaMode)
+            {
+                int requiredPercent = Mathf.RoundToInt(waveKillFraction * 100f);
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Wave {currentWave} started! Wave mode: Kill Quota mode. {enemiesToSpawn} enemies scheduled, budget {waveEnemyBudget:F0} materials, destroy {requiredPercent}% ({requiredDestroyedCost:F0} materials).");
+                NetworkedInfoStore.Add($"Wave {currentWave} Started! Destroy {requiredPercent}% of the enemy forces ({enemiesToSpawn} enemies).", 5f);
+            }
+            else
+            {
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Wave {currentWave} started! Wave mode: Survive {waveDuration}s (hack and slay). Spawn {enemiesToSpawn} enemies over {waveDuration}s");
+                NetworkedInfoStore.Add($"Wave {currentWave} Started! Defeat enemies and survive {waveDuration}s", 5f);
+            }
         }
         private static void setWaveType() {
             if (waveType == WaveType.Normal)
             {
-                lowRangeMin = 0.3f;
-                highRangeMin = 0.2f;
-                rangeWidth = 0.2f;
+                lowRangeMin = 0.2f;
+                highRangeMin = 0.14f;
+                rangeWidth = 0.38f;
                 baseDelay = 12;
                 bonusTimePerEnemy = 12;
                 maxConcurrentEnemies = 10;
             }
             else if (waveType == WaveType.SmallEnemies)
             {
-                lowRangeMin = 0.15f;
-                highRangeMin = 0.1f;
-                rangeWidth = 0.15f;
+                lowRangeMin = 0.1f;
+                highRangeMin = 0.07f;
+                rangeWidth = 0.28f;
                 baseDelay = 5;
                 bonusTimePerEnemy = 5;
                 maxConcurrentEnemies = 15;
             } 
             else if (waveType == WaveType.LargeEnemies)
             {
-                lowRangeMin = 0.4f;
-                highRangeMin = 0.3f;
-                rangeWidth = 0.2f;
+                lowRangeMin = 0.28f;
+                highRangeMin = 0.2f;
+                rangeWidth = 0.42f;
                 baseDelay = 24;
                 bonusTimePerEnemy = 24;
                 maxConcurrentEnemies = 5;
@@ -298,7 +676,12 @@ namespace AdventurePatch
             }
             float min = Mathf.Lerp(lowRangeMin, highRangeMin , difficultyFraction);
             float max = Mathf.Lerp(lowRangeMin + rangeWidth, highRangeMin + rangeWidth, difficultyFraction);
-            
+
+            // Kill Quota mode already applies the Difficulty Factor once through the quota count
+            // (effectiveTeamCost = teamCost * factor in ComputeQuotaCount). Scaling the enemy cost
+            // band by 1/factor as well would apply the Danger Level twice (compounding into much
+            // easier low levels and much harder level 10). Survive mode keeps the normal 1/factor scaling.
+            float rangeDifficultyScale = killQuotaMode ? 1f : (1f / difficultyFactor);
 
             if (playerTeamCost < 75000)
             {
@@ -307,13 +690,13 @@ namespace AdventurePatch
             } else
             {
                 maxConcurrentEnemies = 10;
-                minCost = min * playerTeamCost * (1 / difficultyFactor) * lowCostFactor * planetFactor;
+                minCost = min * playerTeamCost * rangeDifficultyScale * lowCostFactor * planetFactor;
             }
-            maxCost = max * playerTeamCost * (1 / difficultyFactor) * lowCostFactor * planetFactor;
+            maxCost = max * playerTeamCost * rangeDifficultyScale * lowCostFactor * planetFactor;
             if (maxCost < 20000) {
                 maxCost = Math.Max(minCost * 1.5f, 20000);
             }
-            AdvLogger.LogInfo($"[AdventurePatch Wavemode] calculating ranges. min: {min:F2}/{(min * (1 / difficultyFactor) * lowCostFactor * planetFactor):F2}, max: {max:F2}/{(max*(1 / difficultyFactor) * lowCostFactor * planetFactor):F2}, difficulty: {difficulty:F2}, cost: {playerTeamCost:F2}");
+            AdvLogger.LogInfo($"[AdventurePatch Wavemode] calculating ranges. min: {min:F2}/{(min * rangeDifficultyScale * lowCostFactor * planetFactor):F2}, max: {max:F2}/{(max * rangeDifficultyScale * lowCostFactor * planetFactor):F2}, difficulty: {difficulty:F2}, cost: {playerTeamCost:F2}, range scale: {rangeDifficultyScale:F2}");
         }
         private string GetAdventureDisplayName()
         {
@@ -359,6 +742,9 @@ namespace AdventurePatch
 
         private static void PotentiallySpawnEnemy()
         {
+            if (killQuotaMode && enemiesSpawnedThisWave >= enemiesToSpawn)
+                return;
+
             if (Time.time - lastEnemySpawn <= spawnDelay)
                 return;
 
@@ -391,59 +777,237 @@ namespace AdventurePatch
                 AdvLogger.LogInfo($"[AdventurePatch Wavemode] Random below threshold for double spawn: {random}/{doubleSpawnChance}");
             }
 
-            for (int i = 0; i < spawnAmount; i++)
+            if (killQuotaMode && plannedSpawnList != null)
             {
-                SpawnEnemy();
+                SpawnPlannedEnemies(spawnAmount);
+            }
+            else
+            {
+                for (int i = 0; i < spawnAmount; i++)
+                {
+                    if (killQuotaMode && enemiesSpawnedThisWave >= enemiesToSpawn)
+                        break;
+                    SpawnEnemy();
+                }
             }
         }
         private IEnumerator WaveCoroutine()
         {
             float waveEndTime = Time.time + waveDuration;
 
-            while (Time.time < waveEndTime && isWaveActive)
+            while (isWaveActive)
             {
+                // Survive mode ends when the timer runs out (handled in Update). Kill quota mode has no
+                // time limit: spawning stops once the whole quota has been spawned and the wave ends
+                // when the remaining enemies are gone.
+                if (!killQuotaMode && Time.time >= waveEndTime) break;
                 PotentiallySpawnEnemy();
                 updateSettings();
                 yield return new WaitForSeconds(1f);
-                
             }
         }
-        private static void SpawnEnemy()
+        private static void ApplyWaveSpawnSettings(AP_MConfig config)
+        {
+            //Change settings for wave mode
+            // NOTE: BlockRandomSpawns must NOT be set here. While wave mode is active,
+            // RunAdventureMode (and with it PotentiallySpawnForce) is already fully blocked,
+            // so the flag would do nothing except leak into the config and block natural
+            // spawns permanently after wave mode is turned off.
+            config.ForceEnemySpawns = false;
+            config.MaterialScaling = false;
+            config.EnemySpawnDistancePatch = true;
+            config.OverrideSpawnDifficulty = false;
+            config.EnableCustomEncounters = false;
+
+            int activeEnemyCount = AdventurePatchUtils.GetEnemyCount();
+            config.MinimumSpawnrange = 2000 + (200 * activeEnemyCount);
+            config.MinimumSpawnrange *= (float)Math.Sqrt(difficultyFactor);
+        }
+
+        /// <summary>True when both entries refer to the same enemy (same design object or the same name).</summary>
+        private static bool IsSameEnemy(WorldSpecificationFactionDesign a, WorldSpecificationFactionDesign b)
+        {
+            if (a == null || b == null) return false;
+            if (ReferenceEquals(a, b)) return true;
+            return !string.IsNullOrEmpty(a.Name) && a.Name == b.Name;
+        }
+
+        private static bool SpawnPlannedEntry(AdventurePatchUtils.WavePlanEntry entry)
+        {
+            if (entry == null || entry.Design == null) return false;
+            if (Net.IsClient) return false;
+            try
+            {
+                var config = ProfileManager.Instance?.GetModule<AP_MConfig>();
+                if (config == null) return false;
+                ApplyWaveSpawnSettings(config);
+                int activeEnemyCount = AdventurePatchUtils.GetEnemyCount();
+                bool spawned = AdventurePatchUtils.SpawnEnemyDesign(entry.Design, minCost, maxCost);
+                lastEnemySpawn = Time.time;
+                if (!spawned)
+                {
+                    AdvLogger.LogInfo("[AdventurePatch Wavemode] Planned enemy spawn was blocked or failed; will retry the same planned enemy.");
+                    return false;
+                }
+                if (plannedSpawnList != null) plannedSpawnList.Remove(entry);
+                enemiesSpawnedThisWave++;
+                TrackNewestEnemy();
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Spawned planned enemy '{entry.Design.Name}' (cost {entry.Cost:F0}, mincost: {minCost}, maxcost: {maxCost}, Wave {currentWave} Difficultyfactor: {difficultyFactor}) {timeInWave}s into the Wave while {activeEnemyCount} enemies were present. Quota spawned: {enemiesSpawnedThisWave}/{enemiesToSpawn}");
+                activeEnemyCount = AdventurePatchUtils.GetEnemyCount();
+                NetworkedInfoStore.Add($"Spawned an enemy. {activeEnemyCount} out of {maxConcurrentEnemies} are present.");
+                return true;
+            }
+            catch (System.Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Error spawning planned enemy: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Spawns from the predetermined wave plan. A single spawn takes the next entry in the list;
+        /// multi spawns (2-3 at once) instead grab the lowest cost remaining entries (in ascending cost
+        /// order, never selecting the same enemy twice in one batch) and remove them so the rest of the
+        /// list moves up.
+        /// </summary>
+        private static void SpawnPlannedEnemies(int spawnAmount)
         {
             if (Net.IsClient) return;
+            if (plannedSpawnList == null || plannedSpawnList.Count == 0)
+            {
+                AdvLogger.LogInfo("[AdventurePatch Wavemode] Predetermined wave list exhausted; no more enemies to spawn.");
+                return;
+            }
+            if (spawnAmount <= 1)
+            {
+                SpawnPlannedEntry(plannedSpawnList[0]);
+                return;
+            }
+            try
+            {
+                List<AdventurePatchUtils.WavePlanEntry> sorted = new List<AdventurePatchUtils.WavePlanEntry>(plannedSpawnList);
+                sorted.Sort((a, b) => a.Cost.CompareTo(b.Cost));
+                List<AdventurePatchUtils.WavePlanEntry> chosen = new List<AdventurePatchUtils.WavePlanEntry>();
+                foreach (var entry in sorted)
+                {
+                    if (chosen.Count >= spawnAmount) break;
+                    if (enemiesSpawnedThisWave + chosen.Count >= enemiesToSpawn) break;
+                    bool duplicate = false;
+                    for (int i = 0; i < chosen.Count; i++)
+                    {
+                        if (IsSameEnemy(chosen[i].Design, entry.Design))
+                        {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (!duplicate) chosen.Add(entry);
+                }
+                for (int i = 0; i < chosen.Count; i++)
+                {
+                    if (enemiesSpawnedThisWave >= enemiesToSpawn) break;
+                    if (!SpawnPlannedEntry(chosen[i])) break;
+                }
+            }
+            catch (System.Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Multi-spawn failed: {ex.Message}");
+            }
+        }
+
+        private static bool SpawnEnemy()
+        {
+            if (Net.IsClient) return false;
             try
             {
                 AdvLogger.LogInfo("[AdventurePatch Wavemode] spawning enemy in wavedefense mode! Spawndelay: " + spawnDelay);
                 var config = ProfileManager.Instance?.GetModule<AP_MConfig>();
-                if (config == null) return;
+                if (config == null) return false;
 
-                //Change settings for wave mode
-                config.ForceEnemySpawns = false;
-                config.BlockRandomSpawns = true;
-                config.MaterialScaling = false;
-                config.EnemySpawnDistancePatch = true;
-                config.OverrideSpawnDifficulty = false;
-                config.EnableCustomEncounters = false;
-                config.EnemySpawnDistancePatch = true;
+                if (killQuotaMode && plannedSpawnList != null)
+                {
+                    if (plannedSpawnList.Count == 0)
+                    {
+                        AdvLogger.LogInfo("[AdventurePatch Wavemode] Predetermined wave list exhausted; no more enemies to spawn.");
+                        return false;
+                    }
+                    return SpawnPlannedEntry(plannedSpawnList[0]);
+                }
+
+                ApplyWaveSpawnSettings(config);
 
                 int activeEnemyCount = AdventurePatchUtils.GetEnemyCount();
-                config.MinimumSpawnrange = 2000 + (200 * activeEnemyCount);
-                config.MinimumSpawnrange *= (float)Math.Sqrt(difficultyFactor);
-
                 AdvLogger.LogInfo("[AdventurePatch Wavemode] starting spawn next");
                 //AdventureModeProgression.SpawnAForce();
-                AdventurePatchUtils.SpawnEnemyCostRange(minCost, maxCost);
+                bool spawned = AdventurePatchUtils.SpawnEnemyCostRange(minCost, maxCost);
                 lastEnemySpawn = Time.time;
+                if (!spawned)
+                {
+                    AdvLogger.LogInfo("[AdventurePatch Wavemode] Spawn attempt produced no enemy (no design in cost range or spawn limit reached); will retry.");
+                    return false;
+                }
+                if (killQuotaMode)
+                {
+                    enemiesSpawnedThisWave++;
+                }
                 TrackNewestEnemy();
 
-                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Spawned enemy (mincost: {minCost}, maxcost: {maxCost}, Wave {currentWave} Difficultyfactor: {difficultyFactor}) {timeInWave}s into the Wave while {activeEnemyCount} enemies were present");
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Spawned enemy (mincost: {minCost}, maxcost: {maxCost}, Wave {currentWave} Difficultyfactor: {difficultyFactor}) {timeInWave}s into the Wave while {activeEnemyCount} enemies were present. Quota spawned: {enemiesSpawnedThisWave}/{enemiesToSpawn}");
                 activeEnemyCount = AdventurePatchUtils.GetEnemyCount();
                 NetworkedInfoStore.Add($"Spawned an enemy. {activeEnemyCount} out of {maxConcurrentEnemies} are present.");
+                return true;
             }
             catch (System.Exception ex)
             {
                 AdvLogger.LogInfo($"[AdventurePatch Wavemode] Error spawning enemy: {ex.Message}");
+                return false;
             }
+        }
+
+        /// <summary>Material cost of a craft (full blueprint cost including subobjects, unaffected by damage).</summary>
+        private static float GetCraftMaterialCost(MainConstruct construct)
+        {
+            try
+            {
+                if (construct == null) return 0f;
+                var force = construct.GetForce();
+                if (force != null && force.Source != null)
+                {
+                    return force.Source.GetResourceCost(ValueQueryType.IncludeSubObjects).Material;
+                }
+                return construct.MainBasicsRestricted.GetResourceCost(ValueQueryType.IncludeSubObjects).Material;
+            }
+            catch
+            {
+                return 0f;
+            }
+        }
+
+        /// <summary>Adds an enemy craft to the tracked list and records its material cost for the budget progress.</summary>
+        private static void TrackEnemy(MainConstruct construct)
+        {
+            if (construct == null) return;
+            if (activeEnemies.Contains(construct)) return;
+            activeEnemies.Add(construct);
+            enemyCraftCosts[construct] = GetCraftMaterialCost(construct);
+        }
+
+        /// <summary>Progress towards winning the round (0-100): destroyed cost relative to the required threshold.</summary>
+        private static int GetWinProgressPercent()
+        {
+            if (requiredDestroyedCost <= 0f) return 0;
+            return Mathf.Clamp(Mathf.FloorToInt(destroyedEnemyCost / requiredDestroyedCost * 100f), 0, 100);
+        }
+
+        /// <summary>
+        /// Sends the textual progress notification to players without the mod (they have no HUD
+        /// progress bar). Modded players and the host see the bar instead and never get this text.
+        /// Uses the same completion percentage as the bar.
+        /// </summary>
+        private static void NotifyVanillaProgress()
+        {
+            int percent = GetWinProgressPercent();
+            NetworkedInfoStore.AddToVanillaClientsOnly($"Wave {currentWave}: {percent}% Complete");
         }
 
         private static void TrackNewestEnemy()
@@ -455,7 +1019,7 @@ namespace AdventurePatch
                 {
                     if (!activeEnemies.Contains(construct))
                     {
-                        activeEnemies.Add(construct);
+                        TrackEnemy(construct);
                         break;
                     }
                 }
@@ -511,7 +1075,7 @@ namespace AdventurePatch
             var config = ProfileManager.Instance?.GetModule<AP_MConfig>();
             if (config != null)
             {
-                float killfactor = 1f + enemiesKilled * 0.15f;
+                float killfactor = 1f + enemiesKilled * 0.1f;
                 float rewardMaterial = 25000 * killfactor + (250 * difficultyFromCost * killfactor);
                 rewardMaterial *= difficultyFactor;
                 AdvLogger.LogInfo($"[AdventurePatch Wavemode] calculating reward for player. {enemiesKilled} enemies were killed, resulting in a killfactor of {killfactor}. used {difficultyFromCost} as difficulty.");
@@ -577,15 +1141,61 @@ namespace AdventurePatch
             AdvLogger.LogInfo($"[AdventurePatch Wavemode] Wave {currentWave} stopped manually.");
             calculateRepaircostAndRepair();
         }
+        /// <summary>
+        /// Requests the wave repair. In single-player (or on the host) the repair runs locally. In
+        /// multiplayer, if every other player runs AdventurePatch, either the host or a modded client
+        /// can request it: whoever requests it, the host performs the repair and replicates it to all
+        /// modded clients so every machine repairs its local copies.
+        /// </summary>
         public static void calculateRepaircostAndRepair()
         {
-            if (Net.IsClient || Net.IsServer) return;
+            if (Net.IsClient)
+            {
+                if (!Net.IsConnected) return;
+                if (!AP_SyncRpc.AllOtherPlayersHaveMod())
+                {
+                    AdvLogger.LogInfo("[AdventurePatch Wavemode] Skipping repair request: not every player has AdventurePatch installed.");
+                    return;
+                }
+                AP_SyncRpc.RequestWaveRepairFromHost();
+                return;
+            }
+            RunHostWaveRepair();
+        }
+
+        /// <summary>Host/single-player: run the wave repair and weapon reload locally and replicate them to modded clients.</summary>
+        public static void RunHostWaveRepair()
+        {
+            if (Net.IsClient) return;
+            if (Net.IsConnected && !AP_SyncRpc.AllOtherPlayersHaveMod())
+            {
+                AdvLogger.LogInfo("[AdventurePatch Wavemode] Skipping wave-end repair: not every player has AdventurePatch installed.");
+                return;
+            }
+
+            List<uint> repairedIds = RepairAllAlliedConstructs();
+            List<uint> reloadedIds = ReloadAllAlliedConstructs();
+            if (Net.IsServer)
+            {
+                AP_SyncRpc.SendWaveRepairToClients(repairedIds);
+                AP_SyncRpc.SendWaveReloadToClients(reloadedIds);
+            }
+        }
+
+        /// <summary>
+        /// Repairs every allied construct, paying from craft storage first and faction storage otherwise.
+        /// Returns the network identities of the repaired constructs (used to sync the repair to modded clients).
+        /// </summary>
+        public static List<uint> RepairAllAlliedConstructs()
+        {
+            List<uint> repairedIds = new List<uint>();
             float totalCurrentCost = 0f;
             float totalMaxCost = 0f;
             double totalPaid = 0f;
+            double factionPaid = 0.0;
 
             var playerFaction = InstanceSpecification.i?.GetFirstActivePlayerFaction(true);
-            
+
             for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
             {
                 var construct = StaticConstructablesManager.Constructables[i];
@@ -599,35 +1209,395 @@ namespace AdventurePatch
                 if (force == null) continue;
                 if (force.FactionId != GAME_STATE.MyTeam) continue;
 
-                if (force.ResourceStore != null)
+                bool repaired = false;
+                double difference = max - current;
+                // Prefer faction commodities: their RPC-based sync (ServerOutgoingRpcs.SetResources) is the
+                // most reliable way to keep every client's material display in step. Craft storage is the fallback.
+                if (difference <= 0.0)
                 {
-                    double materialQuantity = force.ResourceStore.iMaterial.Quantity;
-                    double difference = max - current;
-                    if(materialQuantity > difference)
-                    {
-                        force.ResourceStore.TakeIfAvailable((float)difference);
-                        AdventurePatchUtils.RepairConstruct(construct);
-                        totalPaid += difference;
-                        AdvLogger.LogInfo($"Paid from Craft storage: {difference}");
+                    AdventurePatchUtils.RepairConstruct(construct);
+                    repaired = true;
+                }
+                else if (playerFaction != null && playerFaction.ResourceStore != null
+                         && playerFaction.ResourceStore.Material.Quantity >= difference)
+                {
+                    playerFaction.ResourceStore.Material.Quantity -= difference;
+                    AdventurePatchUtils.RepairConstruct(construct);
+                    totalPaid += difference;
+                    factionPaid += difference;
+                    repaired = true;
+                    AdvLogger.LogInfo($"Paid repair from commodities: {difference}");
+                }
+                else if (force.ResourceStore != null && force.ResourceStore.iMaterial.Quantity >= difference)
+                {
+                    force.ResourceStore.TakeIfAvailable((float)difference);
+                    AdventurePatchUtils.RepairConstruct(construct);
+                    totalPaid += difference;
+                    repaired = true;
+                    AdvLogger.LogInfo($"Paid repair from Craft storage: {difference}");
+                }
+                else
+                {
+                    AdvLogger.LogInfo($"cant afford repair: {difference}");
+                }
 
-                    } else if (playerFaction != null)
+                if (repaired)
+                {
+                    uint networkId;
+                    if (TryGetConstructNetworkId(construct, out networkId))
                     {
-                        if(playerFaction.ResourceStore.Material.Quantity > difference)
-                        {
-                            playerFaction.ResourceStore.Material.Quantity -= difference;
-                            AdventurePatchUtils.RepairConstruct(construct);
-                            totalPaid += difference;
-                            AdvLogger.LogInfo($"Paid from Faction storage: {difference}");
-                        }
-
-                    } else
+                        repairedIds.Add(networkId);
+                    }
+                    else
                     {
-                        AdvLogger.LogInfo($"cant afford repair: {difference}");
+                        AdvLogger.LogInfo("[AdventurePatch Wavemode] Repaired a construct without a valid network identity; modded clients will not repair it.");
                     }
                 }
-                NetworkedInfoStore.Add($"Repair complete. Paid {Math.Abs(totalPaid)} Materials.");
-                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Repair complete. cost sum before: {totalCurrentCost}, max: {totalMaxCost} difference: {totalMaxCost - totalCurrentCost}, paid: {totalPaid}");
+            }
 
+            if (factionPaid > 0.0)
+            {
+                SyncResourcesToClients(playerFaction);
+            }
+            NetworkedInfoStore.Add($"Repair complete. Paid {Math.Abs(totalPaid)} Materials.");
+            AdvLogger.LogInfo($"[AdventurePatch Wavemode] Repair complete. cost sum before: {totalCurrentCost}, max: {totalMaxCost} difference: {totalMaxCost - totalCurrentCost}, paid: {totalPaid}");
+            return repairedIds;
+        }
+
+        /// <summary>Pushes the faction's material (commodities) quantity to all clients via the reliable resource RPC.</summary>
+        private static void SyncResourcesToClients(InstanceFaction playerFaction)
+        {
+            if (playerFaction == null || !Net.IsConnected) return;
+            try
+            {
+                InstantComs.GetSingleton().SendRpc(new RpcRequest(delegate (INetworkIdentity n)
+                {
+                    ServerOutgoingRpcs.SetResources(n, playerFaction);
+                }));
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Failed to sync resources: {ex.Message}");
+            }
+        }
+
+        /// <summary>Client side of the wave-end repair: repairs exactly the constructs the host repaired.</summary>
+        public static void RepairConstructsByIds(List<uint> constructIds)
+        {
+            if (Net.IsServer || constructIds == null || constructIds.Count == 0) return;
+            HashSet<uint> wanted = new HashSet<uint>(constructIds);
+            int repairedCount = 0;
+            for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
+            {
+                var construct = StaticConstructablesManager.Constructables[i];
+                if (construct == null) continue;
+                uint networkId;
+                if (!TryGetConstructNetworkId(construct, out networkId)) continue;
+                if (!wanted.Contains(networkId)) continue;
+                var force = construct.GetForce();
+                if (force == null || force.FactionId != GAME_STATE.MyTeam) continue;
+                AdventurePatchUtils.RepairConstruct(construct);
+                repairedCount++;
+            }
+            AdvLogger.LogInfo($"[AdventurePatch Wavemode] Applied wave-end repair from host to {repairedCount}/{wanted.Count} construct(s)");
+            // The host also relays its "Repair complete. Paid ..." notification to modded clients.
+        }
+
+        // ---- Weapon reload at wave end / cancel ----
+
+        private static PropertyInfo _simpleCannonCapacityProperty;
+
+        private static int GetSimpleCannonCapacity(WorldWarCannonBase cannon)
+        {
+            try
+            {
+                if (_simpleCannonCapacityProperty == null)
+                {
+                    _simpleCannonCapacityProperty = typeof(WorldWarCannonBase).GetProperty(
+                        "TotalShellsCapacity", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                }
+                if (_simpleCannonCapacityProperty == null) return 0;
+                object value = _simpleCannonCapacityProperty.GetValue(cannon);
+                return value is int capacity ? capacity : 0;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        private static float CalculateApsReloadCost(AdvCannonFiringPiece aps)
+        {
+            float cost = 0f;
+            try
+            {
+                var node = aps.Node;
+                if (node == null || node.ShellRacks == null || node.ShellRacks.Racks == null) return 0f;
+                var racks = node.ShellRacks.Racks;
+                if (racks == null) return 0f;
+                for (int r = 0; r < racks.Count; r++)
+                {
+                    IShellRackModel rack = racks[r];
+                    if (rack == null) continue;
+                    int missing = Mathf.Max(0, rack.ShellCapacity - rack.ShellCount);
+                    if (missing <= 0) continue;
+                    ShellModel shell = rack.LoadedShell ?? rack.PeekNextShell();
+                    if (shell == null)
+                    {
+                        var ammoStore = aps.MainConstruct?.iBlockTypeStorageSpecific?.AmmoControllerStore;
+                        if (ammoStore != null)
+                        {
+                            var controllerBlocks = ammoStore.Blocks;
+                            for (int i = 0; i < controllerBlocks.Count; i++)
+                            {
+                                var controller = controllerBlocks[i];
+                                if (controller == null || !controller.HasModel) continue;
+                                shell = controller.GetShellAtDiameter(rack.Diameter);
+                                if (shell != null) break;
+                            }
+                        }
+                    }
+                    if (shell != null)
+                    {
+                        cost += missing * shell.AmmoCost.GetMaterialCost();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] APS reload cost failed: {ex.Message}");
+            }
+            return cost;
+        }
+
+        /// <summary>Estimated material cost to refill the construct's weapons (ammo/munitions).</summary>
+        private static float CalculateReloadMaterialCost(MainConstruct construct)
+        {
+            float cost = 0f;
+            try
+            {
+                var weapons = construct.MainWeapons?.GetAllWeapons();
+                if (weapons != null)
+                {
+                    foreach (ConstructableWeapon weapon in weapons)
+                    {
+                        if (weapon == null) continue;
+                        try
+                        {
+                            if (weapon is WorldWarCannonBase simple)
+                            {
+                                float full = simple.GetContentMaterialCostForBlueprint();
+                                int capacity = GetSimpleCannonCapacity(simple);
+                                int loaded = simple.LoadedShellCount;
+                                if (capacity > 0 && full > 0f)
+                                {
+                                    cost += full * Mathf.Clamp01((capacity - loaded) / (float)capacity);
+                                }
+                            }
+                            else if (weapon is AdvCannonFiringPiece aps)
+                            {
+                                cost += CalculateApsReloadCost(aps);
+                            }
+                            else if (weapon is CannonFiringPiece cram)
+                            {
+                                var node = cram.Node;
+                                if (node != null && node.Stats != null && node.Stats.MaxPackTime > 0f)
+                                {
+                                    float full = node.Stats.MaxCapacity * CramConstants.AmmoPerPayload / GameConstants.MaterialToAmmoRatio;
+                                    cost += full * Mathf.Clamp01(1f - cram.PackTime / node.Stats.MaxPackTime);
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            AdvLogger.LogInfo($"[AdventurePatch Wavemode] Reload cost failed for weapon: {ex.Message}");
+                        }
+                    }
+                }
+
+                // Missiles: charge per unloaded tube.
+                var launchpads = construct.iBlockTypeStorage?.MissileLaunchPadStore?.Blocks;
+                if (launchpads != null)
+                {
+                    for (int i = 0; i < launchpads.Count; i++)
+                    {
+                        var launchpad = launchpads[i];
+                        if (launchpad == null || launchpad.MissileBlueprint == null || launchpad.MissileTubes == null) continue;
+                        float perMissile = launchpad.MissileBlueprint.AmmoCost / GameConstants.MaterialToAmmoRatio;
+                        for (int t = 0; t < launchpad.MissileTubes.Count; t++)
+                        {
+                            var tube = launchpad.MissileTubes[t];
+                            if (tube != null && !tube.Loaded) cost += perMissile;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Reload cost calculation failed: {ex.Message}");
+            }
+            return Mathf.Max(0f, cost);
+        }
+
+        /// <summary>Designer-style instant refill of all weapon systems, without touching material/energy stores.</summary>
+        public static void ReloadWeaponsFree(MainConstruct construct)
+        {
+            if (construct == null) return;
+            try
+            {
+                var interactions = construct.InteractionRestricted;
+                if (interactions != null)
+                {
+                    interactions.RefillAPS();
+                    interactions.RefillCRAM();
+                    interactions.RefillSimpleWeapons();
+                    interactions.RefillLasers();
+                    interactions.RefillParticleCannons();
+                    interactions.RefillPlasma();
+                }
+                // Missile tubes: use ReloadType.Free so no extra materials are taken here (already paid).
+                var launchpads = construct.iBlockTypeStorage?.MissileLaunchPadStore?.Blocks;
+                if (launchpads != null)
+                {
+                    for (int i = 0; i < launchpads.Count; i++)
+                    {
+                        var launchpad = launchpads[i];
+                        if (launchpad?.MissileTubes == null) continue;
+                        for (int t = 0; t < launchpad.MissileTubes.Count; t++)
+                        {
+                            var tube = launchpad.MissileTubes[t];
+                            if (tube == null || tube.Loaded) continue;
+                            if (tube.Reload(ReloadType.Free, clientForced: true))
+                            {
+                                tube.SetNextReloadTime(0f);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Weapon reload failed: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Reloads all allied constructs' weapons at the cost of the ammo material, paying from craft
+        /// storage first and faction storage otherwise. Constructs that cannot afford the reload are skipped.
+        /// Returns the network identities of the reloaded constructs (used to sync to modded clients).
+        /// </summary>
+        public static List<uint> ReloadAllAlliedConstructs()
+        {
+            List<uint> reloadedIds = new List<uint>();
+            double totalPaid = 0d;
+            double factionPaid = 0d;
+            var playerFaction = InstanceSpecification.i?.GetFirstActivePlayerFaction(true);
+
+            for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
+            {
+                var construct = StaticConstructablesManager.Constructables[i];
+                if (construct == null) continue;
+                var force = construct.GetForce();
+                if (force == null) continue;
+                if (force.FactionId != GAME_STATE.MyTeam) continue;
+
+                bool hasWeapons = false;
+                try
+                {
+                    var weapons = construct.MainWeapons?.GetAllWeapons();
+                    if (weapons != null)
+                    {
+                        foreach (var weapon in weapons)
+                        {
+                            if (weapon != null) { hasWeapons = true; break; }
+                        }
+                    }
+                }
+                catch { }
+                if (!hasWeapons) continue;
+
+                float cost = CalculateReloadMaterialCost(construct);
+                bool paid = false;
+                // Prefer faction commodities (reliable RPC resource sync); craft storage is the fallback.
+                if (playerFaction != null && playerFaction.ResourceStore != null
+                    && playerFaction.ResourceStore.Material.Quantity >= cost)
+                {
+                    if (cost > 0f) playerFaction.ResourceStore.Material.Quantity -= cost;
+                    factionPaid += cost;
+                    paid = true;
+                    AdvLogger.LogInfo($"Paid reload from commodities: {cost:F0}");
+                }
+                else if (force.ResourceStore != null && force.ResourceStore.iMaterial.Quantity >= cost)
+                {
+                    if (cost > 0f) force.ResourceStore.TakeIfAvailable(cost);
+                    paid = true;
+                    AdvLogger.LogInfo($"Paid reload from Craft storage: {cost:F0}");
+                }
+                else
+                {
+                    AdvLogger.LogInfo($"[AdventurePatch Wavemode] cant afford reload: {cost:F0}");
+                }
+                if (!paid) continue;
+
+                ReloadWeaponsFree(construct);
+                totalPaid += cost;
+                uint networkId;
+                if (TryGetConstructNetworkId(construct, out networkId))
+                {
+                    reloadedIds.Add(networkId);
+                }
+                else
+                {
+                    AdvLogger.LogInfo("[AdventurePatch Wavemode] Reloaded a construct without a valid network identity; modded clients will not reload it.");
+                }
+            }
+
+            if (factionPaid > 0d)
+            {
+                SyncResourcesToClients(playerFaction);
+            }
+            if (reloadedIds.Count > 0)
+            {
+                NetworkedInfoStore.Add($"Weapons reloaded. Paid {Math.Abs(totalPaid):F0} Materials.");
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Reloaded weapons on {reloadedIds.Count} construct(s), paid {totalPaid:F0} materials.");
+            }
+            return reloadedIds;
+        }
+
+        /// <summary>Client side: reload the weapons of exactly the constructs the host reloaded (materials were paid on the host).</summary>
+        public static void ReloadConstructsByIds(List<uint> constructIds)
+        {
+            if (Net.IsServer || constructIds == null || constructIds.Count == 0) return;
+            HashSet<uint> wanted = new HashSet<uint>(constructIds);
+            int reloadedCount = 0;
+            for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
+            {
+                var construct = StaticConstructablesManager.Constructables[i];
+                if (construct == null) continue;
+                uint networkId;
+                if (!TryGetConstructNetworkId(construct, out networkId)) continue;
+                if (!wanted.Contains(networkId)) continue;
+                var force = construct.GetForce();
+                if (force == null || force.FactionId != GAME_STATE.MyTeam) continue;
+                ReloadWeaponsFree(construct);
+                reloadedCount++;
+            }
+            AdvLogger.LogInfo($"[AdventurePatch Wavemode] Applied wave-end weapon reload from host to {reloadedCount}/{wanted.Count} construct(s)");
+        }
+
+        private static bool TryGetConstructNetworkId(AllConstruct construct, out uint networkId)
+        {
+            networkId = 0;
+            try
+            {
+                var identity = construct?.NetworkIdentity;
+                if (identity == null || !identity.IsValid) return false;
+                networkId = identity.IdentityId.Identity;
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
         private void CleanupWave()
@@ -635,6 +1605,7 @@ namespace AdventurePatch
             if (waveCoroutine != null) StopCoroutine(waveCoroutine);
             isWaveActive = false;
             activeEnemies.Clear();
+            enemyCraftCosts.Clear();
         }
 
         private void CleanupRemainingEnemies()
@@ -642,8 +1613,18 @@ namespace AdventurePatch
             factionToSpawn = null;
             encounteredEnemies.Clear();
             detectedSubmarine = false;
+            if (plannedSpawnList != null)
+            {
+                if (plannedSpawnList.Count > 0)
+                {
+                    AdvLogger.LogInfo($"[AdventurePatch Wavemode] Round ended: cutting {plannedSpawnList.Count} unspawned planned enemies from the wave list.");
+                }
+                plannedSpawnList = null;
+            }
             AdventurePatchUtils.clearEnemies();
             activeEnemies.Clear();
+            enemyCraftCosts.Clear();
+            WaveProgressBar.SetHostState(false, 0, currentWave);
         }
         public static WaveInfo GetWaveInfo()
         {

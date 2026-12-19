@@ -49,10 +49,20 @@ namespace AdventurePatch
 
             public bool challengeMode { get; set; } = false;
             public float waveDuration { get; set; } = 360f;
+            // false = Survive X seconds (hack and slay), true = kill quota mode (wave ends when all spawned enemies are destroyed)
+            public bool waveKillQuota { get; set; } = false;
             public float spawnDelay { get; set; } = 15f;
             public int difficultyLevel { get; set; } = 0;
             public bool autoIncreaseDifficulty { get; set; } = true;
             public float autoIncreaseTime { get; set; } = 30f;
+            public int autoIncreaseAmount { get; set; } = 5;
+
+            // Child lock: when true, other players cannot change the host's mod settings.
+            public bool childLock { get; set; } = true;
+
+            // Removes the 30m avatar reach limit for chairs/teleport pads and allows teleporting to
+            // craft via the control menu in adventure mode.
+            public bool disableTeleportLimits { get; set; } = false;
 
             public int bonusStartingMaterial { get; set; } = 0;
             public KeyCode StartWaveKey { get; set; } = KeyCode.Return;
@@ -105,6 +115,7 @@ namespace AdventurePatch
         public bool waveMode { get => Internal.waveMode; set => Internal.waveMode = value; }
         public bool challengeMode { get => Internal.challengeMode; set => Internal.challengeMode = value; }
         public float waveDuration { get => Internal.waveDuration; set => Internal.waveDuration = value; }
+        public bool waveKillQuota { get => Internal.waveKillQuota; set => Internal.waveKillQuota = value; }
         public float spawnDelay { get => Internal.spawnDelay; set => Internal.spawnDelay = value; }
         public int difficultyLevel { get => Internal.difficultyLevel; set => Internal.difficultyLevel = value; }
 
@@ -112,6 +123,9 @@ namespace AdventurePatch
         public bool autoIncreaseDifficulty { get => Internal.autoIncreaseDifficulty; set => Internal.autoIncreaseDifficulty = value; }
 
         public float autoIncreaseTime { get => Internal.autoIncreaseTime; set => Internal.autoIncreaseTime = value; }
+        public int autoIncreaseAmount { get => Internal.autoIncreaseAmount; set => Internal.autoIncreaseAmount = value; }
+        public bool childLock { get => Internal.childLock; set => Internal.childLock = value; }
+        public bool disableTeleportLimits { get => Internal.disableTeleportLimits; set => Internal.disableTeleportLimits = value; }
         public KeyCode StartWaveKey { get => Internal.StartWaveKey; set => Internal.StartWaveKey = value; }
         public KeyCode StopWaveKey { get => Internal.StopWaveKey; set => Internal.StopWaveKey = value; }
 

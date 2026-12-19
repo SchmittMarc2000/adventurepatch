@@ -271,6 +271,18 @@ namespace AdventurePatch
         {
 
             AdvLogger.LogInfo("Building Adventurepatch options screen");
+
+            // Status ribbon: mod version + which players are in the session and whether their mod matches
+            ScreenSegmentTable statusRibbon = CreateTableSegment(1, 2);
+            statusRibbon.SqueezeTable = false;
+            statusRibbon.NameWhereApplicable = "AdventurePatch Status";
+            statusRibbon.SpaceBelow = 20f;
+            statusRibbon.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
+
+            statusRibbon.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
+                _focus,
+                M.m((AP_MConfig I) => AP_SyncRpc.GetRibbonText())));
+
             ScreenSegmentTable mainSelection = CreateTableSegment(4, 2);
             mainSelection.SqueezeTable = false;
             mainSelection.NameWhereApplicable = "Mode Selection";
@@ -364,6 +376,12 @@ namespace AdventurePatch
                 (AP_MConfig I) => I.PreventDamage));
 
             QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
+                "Disable teleport restrictions",
+                "Removes the 30m reach limit for sitting in chairs and using teleport pads, and re-enables warping/teleporting to your craft via the control menu button in adventure mode.",
+                (AP_MConfig I, bool b) => I.disableTeleportLimits = b,
+                (AP_MConfig I) => I.disableTeleportLimits));
+
+            QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
                 "Adjust Losecondition",
                 "You will only lose if all allied craft are downed, not just the main craft.",
                 (AP_MConfig I, bool b) => I.AdjustWincon = b,
@@ -388,6 +406,14 @@ namespace AdventurePatch
                (AP_MConfig I) => I.ResourceZoneDiffScaling));
             RZChangeToggle.SetConditionalDisplayFunction(() => !_focus.waveMode);
 
+            QOLSettings.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
+                _focus,
+                M.m((AP_MConfig I) => Net.IsClient
+                    ? (I.childLock
+                        ? "The host has locked settings changes. Your changes are reverted."
+                        : "Your settings changes are applied to the whole game.")
+                    : "")));
+
             //gameplaySettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
             //    "Enable Custom encounters",
             //    "Enable Custom encounters, which are random enemy spawn events.",
@@ -407,11 +433,27 @@ namespace AdventurePatch
                 (AP_MConfig I, bool b) => I.testDistribution = b,
                 (AP_MConfig I) => I.testDistribution));
 
+            // Wave behaviour selection: survive timer vs kill quota
+            waveModeSettings.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
+                _focus,
+                M.m((AP_MConfig I) => I.waveKillQuota
+                    ? "Wave behavior: Kill Quota (scheduled from duration, team cost and Danger Level)"
+                    : "Wave behavior: Survive X Seconds (hack and slay)")));
+
+            waveModeSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
+                "Kill Quota mode",
+                "Off: Survive X Seconds (hack and slay) - the wave ends when the wave duration runs out. " +
+                "On: the wave has a quota of enemies to kill. The scheduled enemies are predetermined at wave start from the craft that can spawn; " +
+                "5 enemies always spawn plus one per 'seconds per enemy' of wave duration (18s at low team cost, ~30s at 200k, 45s at 400k, 60s at 800k+, " +
+                "scaled by the Danger Level so harder waves spawn fewer, costlier enemies). Higher Danger Levels require a higher percentage of the scheduled enemies to be killed (50% at level 1 up to 100% at level 10).",
+                (AP_MConfig I, bool b) => I.waveKillQuota = b,
+                (AP_MConfig I) => I.waveKillQuota));
+
             waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 120, 1200, 15, 240,
                 M.m((AP_MConfig I) => I.waveDuration),
                 "Wave duration",
                 (AP_MConfig I, float f) => I.waveDuration = f,
-                new ToolTip("Duration of waves in seconds.")));
+                new ToolTip("Duration of waves in seconds (Survive mode). In Kill Quota mode the duration adds one scheduled enemy per seconds-per-enemy (based on team cost) on top of the 5 base enemies.")));
 
             //waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 0, 60, 1, 15,
             //    M.m((AP_MConfig I) => I.spawnDelay),
@@ -514,7 +556,7 @@ namespace AdventurePatch
             challengeSelection.NameWhereApplicable = "Challenge Mode Selection";
             challengeSelection.SpaceBelow = 40f;
             challengeSelection.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-            challengeSelection.SetConditionalDisplay(() => !Net.IsClient && !_focus.waveMode && _focus.challengeMode);
+            challengeSelection.SetConditionalDisplay(() => !_focus.waveMode && _focus.challengeMode);
 
             // Scale difficulty dynamically
             challengeSelection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
@@ -554,9 +596,9 @@ namespace AdventurePatch
                 },
                 (AP_MConfig I) => I.ForceEnemySpawns));
 
-            // Increase difficulty by 5 based on a timer
+            // Increase difficulty by a configurable amount based on a timer
             var autoIncDifficultyToggle = challengeSelection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Increase difficulty by 5 based on a timer",
+                $"Increase difficulty by {_focus.autoIncreaseAmount} based on a timer",
                 "The difficulty will increase every X seconds",
                 (AP_MConfig I, bool b) =>
                 {
@@ -592,8 +634,15 @@ namespace AdventurePatch
                 M.m((AP_MConfig I) => I.autoIncreaseTime),
                 "Time between difficulty increases",
                 (AP_MConfig I, float f) => I.autoIncreaseTime = (int)f,
-                new ToolTip("The difficulty will increase by 5 on this timer.")));
+                new ToolTip($"The difficulty will increase by {_focus.autoIncreaseAmount} on this timer.")));
             autoIncTimer.SetConditionalDisplayFunction(() => _focus.autoIncreaseDifficulty && !_focus.waveMode);
+
+            var autoIncAmount = diffSection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 1, 20, 1, 5,
+                M.m((AP_MConfig I) => I.autoIncreaseAmount),
+                "Difficulty increase amount",
+                (AP_MConfig I, float f) => I.autoIncreaseAmount = (int)f,
+                new ToolTip("The difficulty will increase by this amount on the timer. Vanilla default is 5.")));
+            autoIncAmount.SetConditionalDisplayFunction(() => _focus.autoIncreaseDifficulty && !_focus.waveMode);
 
             var forceSpawnDelaySlider = diffSection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 5, 600, 5, 60,
                 M.m((AP_MConfig I) => I.EnemySpawnDelay),
@@ -668,6 +717,41 @@ namespace AdventurePatch
                 (AP_MConfig I, float f) => I.MinimumSpawnrange = f,
                 new ToolTip("Enemies spawn at least this far away.")));
             minSpawnSlider.SetConditionalDisplayFunction(() => _focus.EnemySpawnDistancePatch && !_focus.waveMode);
+
+            // Multiplayer Sync Section
+            ScreenSegmentTable mpSyncSection = CreateTableSegment(3, 15);
+            mpSyncSection.SqueezeTable = false;
+            mpSyncSection.NameWhereApplicable = "Multiplayer Sync";
+            mpSyncSection.SpaceBelow = 40f;
+            mpSyncSection.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
+            mpSyncSection.SetConditionalDisplay(() => !Net.IsClient);
+
+            mpSyncSection.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
+                _focus,
+                M.m((AP_MConfig I) => Net.IsConnected
+                    ? $"Players running AdventurePatch: {AP_SyncRpc.ModdedPlayerCount} | Child lock: {(I.childLock ? "on" : "off")}"
+                    : "Settings are sent automatically when players join your game.")));
+
+            mpSyncSection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
+                "Child lock (players cannot change settings)",
+                "While active, players with the mod cannot change your settings from their options menu; their changes are reverted. Turn this off to let them change your mod settings, which then apply to the whole game.",
+                (AP_MConfig I, bool b) =>
+                {
+                    I.childLock = b;
+                    // Inform everyone about the new lock state right away.
+                    AP_SyncRpc.SendSettingsToClients();
+                },
+                (AP_MConfig I) => I.childLock));
+
+            mpSyncSection.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus,
+                "Send settings to other players",
+                new ToolTip("Sends the mod settings of this game to all players. Players without the mod are unaffected."),
+                (AP_MConfig I) => AP_SyncRpc.SendSettingsToClients()));
+
+            mpSyncSection.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus,
+                "Send game constants to other players",
+                new ToolTip("Copies this game's GameConstants (detection ranges, conversions, ...) to all players running the mod. Players without the mod are unaffected."),
+                (AP_MConfig I) => AP_SyncRpc.SendGameConstantsToClients()));
 
             // Sandbox buttons
             ScreenSegmentTable sandBoxSettings = CreateTableSegment(3, 15);
