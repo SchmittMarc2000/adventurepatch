@@ -1,4 +1,5 @@
 using BrilliantSkies.Core;
+using BrilliantSkies.Core.Timing;
 using BrilliantSkies.Ui.Displayer;
 using HarmonyLib;
 using UnityEngine;
@@ -30,6 +31,28 @@ namespace AdventurePatch
         private static float _lastBroadcastTime;
         private static Texture2D _whiteTexture;
         private static GUIStyle _labelStyle;
+
+        static WaveProgressBar()
+        {
+            try
+            {
+                GameEvents.SceneChange.RegWithEvent(Clear);
+            }
+            catch
+            {
+            }
+        }
+
+        /// <summary>Hides the bar locally (scene change / disconnect) without broadcasting.</summary>
+        public static void Clear()
+        {
+            Active = false;
+            Progress = 0f;
+            WaveNumber = 0;
+            _lastBroadcastActive = false;
+            _lastBroadcastPercent = -1;
+            _lastBroadcastWave = -1;
+        }
 
         /// <summary>Host/local state update. On the server, changes are broadcast to modded clients.</summary>
         public static void SetHostState(bool active, int percentComplete, int waveNumber)
@@ -125,13 +148,14 @@ namespace AdventurePatch
         }
     }
 
-    /// <summary>Draws the kill quota progress bar after the gameplay HUD has been drawn each frame.</summary>
+    /// <summary>Draws the kill quota progress bar and the optional debug panel after the gameplay HUD each frame.</summary>
     [HarmonyPatch(typeof(BrilliantSkies.Ftd.Avatar.HUD.cHud), "OnGuiInternal")]
     public static class HudWaveProgressBarPatch
     {
         static void Postfix()
         {
             WaveProgressBar.DrawHud();
+            WaveDebugPanel.Draw();
         }
     }
 }

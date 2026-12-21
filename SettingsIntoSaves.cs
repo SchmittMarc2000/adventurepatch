@@ -1,4 +1,4 @@
-﻿using Assets.Scripts.Persistence;
+using Assets.Scripts.Persistence;
 using BrilliantSkies.Core;
 using BrilliantSkies.Core.Logger;
 using BrilliantSkies.Ftd.Modes.MainMenu.Ui;
@@ -10,7 +10,10 @@ using BrilliantSkies.Ui.Special.PopUps;
 using HarmonyLib;
 using Newtonsoft.Json;
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Reflection;
 using System.Text;
 
 namespace AdventurePatch
@@ -20,111 +23,6 @@ namespace AdventurePatch
         public int Id { get; set; }
     }
 
-    //public class AdventureSaveData
-    //{
-    //    public int AdventureBellDelay { get; set; } = 60;
-    //    public bool EnemySpawnDistancePatch { get; set; } = true;
-    //    public float SpawnBonusDistance { get; set; } = 500f;
-    //    public float MinimumSpawnrange { get; set; } = 2000f;
-    //    public bool ResourceZoneDiffScaling { get; set; } = true;
-    //    public int ResourceZoneClampedDrainTime { get; set; } = 900;
-    //    public int ResourceZoneBaseMaterial { get; set; } = 30000;
-    //    public float BonusMaterialPerDifficultyLevel { get; set; } = 500f;
-    //    public bool SpawnFortress { get; set; } = false;
-    //    public bool IgnoreAltitude { get; set; } = true;
-    //    public bool BlockRandomSpawns { get; set; } = false;
-    //    public bool OverrideSpawnDifficulty { get; set; } = false;
-    //    public int SpawnDifficulty { get; set; } = 0;
-    //    public bool AllowSandboxing { get; set; } = false;
-    //    public bool ForceEnemySpawns { get; set; } = false;
-    //    public uint EnemySpawnDelay { get; set; } = 60;
-    //    public uint MaxEnemyVolume { get; set; } = 30000;
-    //    public uint MaxEnemyCount { get; set; } = 30;
-    //    public bool EnableCustomEncounters { get; set; } = false;
-    //    public uint CustomEncounterSpawnChance { get; set; } = 20;
-    //    public bool IgnoreHeartstone { get; set; } = false;
-    //    public bool AllowFreeze { get; set; } = false;
-    //    public bool PreventDamage { get; set; } = false;
-    //    public bool AllowEnemySpawnUI { get; set; } = false;
-    //    public float EnemyDropPercentage { get; set; } = 10f;
-    //    public float SpawnDelay { get; set; } = 2f;
-    //    public float GracePeriod { get; set; } = 600f;
-    //    public float SpawnTimeout { get; set; } = 600f;
-    //    public bool AdjustWincon { get; set; } = true;
-    //    public int maxEnemySpawns { get; set; } = 0;
-
-    //    public static AdventureSaveData FromConfig(AP_MConfig config)
-    //    {
-    //        return new AdventureSaveData
-    //        {
-    //            AdventureBellDelay = config.AdventureBellDelay,
-    //            EnemySpawnDistancePatch = config.EnemySpawnDistancePatch,
-    //            SpawnBonusDistance = config.SpawnBonusDistance,
-    //            MinimumSpawnrange = config.MinimumSpawnrange,
-    //            ResourceZoneDiffScaling = config.ResourceZoneDiffScaling,
-    //            ResourceZoneClampedDrainTime = config.ResourceZoneClampedDrainTime,
-    //            ResourceZoneBaseMaterial = config.ResourceZoneBaseMaterial,
-    //            BonusMaterialPerDifficultyLevel = config.BonusMaterialPerDifficultyLevel,
-    //            SpawnFortress = config.SpawnFortress,
-    //            IgnoreAltitude = config.IgnoreAltitude,
-    //            BlockRandomSpawns = config.BlockRandomSpawns,
-    //            OverrideSpawnDifficulty = config.OverrideSpawnDifficulty,
-    //            SpawnDifficulty = config.SpawnDifficulty,
-    //            AllowSandboxing = config.AllowSandboxing,
-    //            ForceEnemySpawns = config.ForceEnemySpawns,
-    //            EnemySpawnDelay = config.EnemySpawnDelay,
-    //            MaxEnemyVolume = config.MaxEnemyVolume,
-    //            MaxEnemyCount = config.MaxEnemyCount,
-    //            EnableCustomEncounters = config.EnableCustomEncounters,
-    //            CustomEncounterSpawnChance = config.CustomEncounterSpawnChance,
-    //            IgnoreHeartstone = config.IgnoreHeartstone,
-    //            AllowFreeze = config.AllowFreeze,
-    //            PreventDamage = config.PreventDamage,
-    //            AllowEnemySpawnUI = config.AllowEnemySpawnUI,
-    //            EnemyDropPercentage = config.EnemyDropPercentage,
-    //            SpawnDelay = config.SpawnDelay,
-    //            GracePeriod = config.GracePeriod,
-    //            SpawnTimeout = config.SpawnTimeout,
-    //            AdjustWincon = config.AdjustWincon,
-    //            maxEnemySpawns = config.maxEnemySpawns
-    //        };
-    //    }
-
-    //    // Apply save data to config
-    //    public void ApplyToConfig(AP_MConfig config)
-    //    {
-    //        config.AdventureBellDelay = this.AdventureBellDelay;
-    //        config.EnemySpawnDistancePatch = this.EnemySpawnDistancePatch;
-    //        config.SpawnBonusDistance = this.SpawnBonusDistance;
-    //        config.MinimumSpawnrange = this.MinimumSpawnrange;
-    //        config.ResourceZoneDiffScaling = this.ResourceZoneDiffScaling;
-    //        config.ResourceZoneClampedDrainTime = this.ResourceZoneClampedDrainTime;
-    //        config.ResourceZoneBaseMaterial = this.ResourceZoneBaseMaterial;
-    //        config.BonusMaterialPerDifficultyLevel = this.BonusMaterialPerDifficultyLevel;
-    //        config.SpawnFortress = this.SpawnFortress;
-    //        config.IgnoreAltitude = this.IgnoreAltitude;
-    //        config.BlockRandomSpawns = this.BlockRandomSpawns;
-    //        config.OverrideSpawnDifficulty = this.OverrideSpawnDifficulty;
-    //        config.SpawnDifficulty = this.SpawnDifficulty;
-    //        config.AllowSandboxing = this.AllowSandboxing;
-    //        config.ForceEnemySpawns = this.ForceEnemySpawns;
-    //        config.EnemySpawnDelay = this.EnemySpawnDelay;
-    //        config.MaxEnemyVolume = this.MaxEnemyVolume;
-    //        config.MaxEnemyCount = this.MaxEnemyCount;
-    //        config.EnableCustomEncounters = this.EnableCustomEncounters;
-    //        config.CustomEncounterSpawnChance = this.CustomEncounterSpawnChance;
-    //        config.IgnoreHeartstone = this.IgnoreHeartstone;
-    //        config.AllowFreeze = this.AllowFreeze;
-    //        config.PreventDamage = this.PreventDamage;
-    //        config.AllowEnemySpawnUI = this.AllowEnemySpawnUI;
-    //        config.EnemyDropPercentage = this.EnemyDropPercentage;
-    //        config.SpawnDelay = this.SpawnDelay;
-    //        config.GracePeriod = this.GracePeriod;
-    //        config.SpawnTimeout = this.SpawnTimeout;
-    //        config.AdjustWincon = this.AdjustWincon;
-    //        config.maxEnemySpawns = this.maxEnemySpawns;
-    //    }
-    //}
     public class AdventureSaveData
     {
         // Mirror all properties from AP_MConfig.InternalData
@@ -159,14 +57,12 @@ namespace AdventurePatch
         public bool AdjustWincon { get; set; } = true;
         public bool MaterialScaling { get; set; } = false;
         public int ScalingOffset { get; set; } = -5;
-        public int maxEnemySpawns { get; set; } = 0;
 
         // Wave mode settings
         public bool waveMode { get; set; } = false;
         public bool challengeMode { get; set; } = false;
         public float waveDuration { get; set; } = 360f;
         public bool waveKillQuota { get; set; } = false;
-        public float spawnDelayWave { get; set; } = 15f;
         public int difficultyLevel { get; set; } = 0;
         public bool autoIncreaseDifficulty { get; set; } = false;
         public float autoIncreaseTime { get; set; } = 30f;
@@ -174,111 +70,54 @@ namespace AdventurePatch
         public bool childLock { get; set; } = true;
         public bool disableTeleportLimits { get; set; } = false;
         public int bonusStartingMaterial { get; set; } = 0;
+        public bool spawnDangerousEnemiesFar { get; set; } = true;
+        public bool showDebugPanel { get; set; } = false;
 
         // Wave runtime state - just the current wave number
         public int CurrentWaveNumber { get; set; } = 0;
 
-        // Convert from AP_MConfig to save data
+        private static readonly PropertyInfo[] SaveProperties =
+            typeof(AdventureSaveData).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+
+        private static readonly Dictionary<string, PropertyInfo> ConfigProperties =
+            typeof(AP_MConfig).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.CanRead && p.CanWrite)
+                .ToDictionary(p => p.Name);
+
+        // Convert from AP_MConfig to save data (mirrors all matching properties automatically)
         public static AdventureSaveData FromConfig(AP_MConfig config)
         {
-            return new AdventureSaveData
+            AdventureSaveData data = new AdventureSaveData();
+            data.CopyConfigValues(config);
+            data.CurrentWaveNumber = SpawnWaveMode.getWaveCount();
+            return data;
+        }
+
+        private void CopyConfigValues(AP_MConfig config)
+        {
+            if (config == null) return;
+            foreach (PropertyInfo saveProp in SaveProperties)
             {
-                AdventureBellDelay = config.AdventureBellDelay,
-                EnemySpawnDistancePatch = config.EnemySpawnDistancePatch,
-                SpawnBonusDistance = config.SpawnBonusDistance,
-                MinimumSpawnrange = config.MinimumSpawnrange,
-                ResourceZoneDiffScaling = config.ResourceZoneDiffScaling,
-                ResourceZoneClampedDrainTime = config.ResourceZoneClampedDrainTime,
-                ResourceZoneBaseMaterial = config.ResourceZoneBaseMaterial,
-                BonusMaterialPerDifficultyLevel = config.BonusMaterialPerDifficultyLevel,
-                SpawnFortress = config.SpawnFortress,
-                IgnoreAltitude = config.IgnoreAltitude,
-                BlockRandomSpawns = config.BlockRandomSpawns,
-                OverrideSpawnDifficulty = config.OverrideSpawnDifficulty,
-                SpawnDifficulty = config.SpawnDifficulty,
-                AllowSandboxing = config.AllowSandboxing,
-                ForceEnemySpawns = config.ForceEnemySpawns,
-                EnemySpawnDelay = config.EnemySpawnDelay,
-                MaxEnemyVolume = config.MaxEnemyVolume,
-                MaxEnemyCount = config.MaxEnemyCount,
-                EnableCustomEncounters = config.EnableCustomEncounters,
-                CustomEncounterSpawnChance = config.CustomEncounterSpawnChance,
-                IgnoreHeartstone = config.IgnoreHeartstone,
-                AllowFreeze = config.AllowFreeze,
-                PreventDamage = config.PreventDamage,
-                AllowEnemySpawnUI = config.AllowEnemySpawnUI,
-                EnemyDropPercentage = config.EnemyDropPercentage,
-                SpawnDelay = config.SpawnDelay,
-                GracePeriod = config.GracePeriod,
-                SpawnTimeout = config.SpawnTimeout,
-                AdjustWincon = config.AdjustWincon,
-                MaterialScaling = config.MaterialScaling,
-                ScalingOffset = config.ScalingOffset,
-                maxEnemySpawns = config.maxEnemySpawns,
-                waveMode = config.waveMode,
-                challengeMode = config.challengeMode,
-                waveDuration = config.waveDuration,
-                waveKillQuota = config.waveKillQuota,
-                spawnDelayWave = config.spawnDelay,
-                difficultyLevel = config.difficultyLevel,
-                autoIncreaseDifficulty = config.autoIncreaseDifficulty,
-                autoIncreaseTime = config.autoIncreaseTime,
-                autoIncreaseAmount = config.autoIncreaseAmount,
-                childLock = config.childLock,
-                disableTeleportLimits = config.disableTeleportLimits,
-                bonusStartingMaterial = config.bonusStartingMaterial,
-                CurrentWaveNumber = SpawnWaveMode.getWaveCount()
-            };
+                if (!saveProp.CanWrite || saveProp.Name == nameof(CurrentWaveNumber)) continue;
+                PropertyInfo configProp;
+                if (!ConfigProperties.TryGetValue(saveProp.Name, out configProp)) continue;
+                if (configProp.PropertyType != saveProp.PropertyType) continue;
+                saveProp.SetValue(this, configProp.GetValue(config));
+            }
         }
 
         public void ApplyToConfig(AP_MConfig config)
         {
-            config.AdventureBellDelay = this.AdventureBellDelay;
-            config.EnemySpawnDistancePatch = this.EnemySpawnDistancePatch;
-            config.SpawnBonusDistance = this.SpawnBonusDistance;
-            config.MinimumSpawnrange = this.MinimumSpawnrange;
-            config.ResourceZoneDiffScaling = this.ResourceZoneDiffScaling;
-            config.ResourceZoneClampedDrainTime = this.ResourceZoneClampedDrainTime;
-            config.ResourceZoneBaseMaterial = this.ResourceZoneBaseMaterial;
-            config.BonusMaterialPerDifficultyLevel = this.BonusMaterialPerDifficultyLevel;
-            config.SpawnFortress = this.SpawnFortress;
-            config.IgnoreAltitude = this.IgnoreAltitude;
-            config.BlockRandomSpawns = this.BlockRandomSpawns;
-            config.OverrideSpawnDifficulty = this.OverrideSpawnDifficulty;
-            config.SpawnDifficulty = this.SpawnDifficulty;
-            config.AllowSandboxing = this.AllowSandboxing;
-            config.ForceEnemySpawns = this.ForceEnemySpawns;
-            config.EnemySpawnDelay = this.EnemySpawnDelay;
-            config.MaxEnemyVolume = this.MaxEnemyVolume;
-            config.MaxEnemyCount = this.MaxEnemyCount;
-            config.EnableCustomEncounters = this.EnableCustomEncounters;
-            config.CustomEncounterSpawnChance = this.CustomEncounterSpawnChance;
-            config.IgnoreHeartstone = this.IgnoreHeartstone;
-            config.AllowFreeze = this.AllowFreeze;
-            config.PreventDamage = this.PreventDamage;
-            config.AllowEnemySpawnUI = this.AllowEnemySpawnUI;
-            config.EnemyDropPercentage = this.EnemyDropPercentage;
-            config.SpawnDelay = this.SpawnDelay;
-            config.GracePeriod = this.GracePeriod;
-            config.SpawnTimeout = this.SpawnTimeout;
-            config.AdjustWincon = this.AdjustWincon;
-            config.MaterialScaling = this.MaterialScaling;
-            config.ScalingOffset = this.ScalingOffset;
-            config.maxEnemySpawns = this.maxEnemySpawns;
-            config.waveMode = this.waveMode;
-            config.challengeMode = this.challengeMode;
-            config.waveDuration = this.waveDuration;
-            config.waveKillQuota = this.waveKillQuota;
-            config.spawnDelay = this.spawnDelayWave;
-            config.difficultyLevel = this.difficultyLevel;
-            config.autoIncreaseDifficulty = this.autoIncreaseDifficulty;
-            config.autoIncreaseTime = this.autoIncreaseTime;
-            config.autoIncreaseAmount = this.autoIncreaseAmount;
-            config.childLock = this.childLock;
-            config.disableTeleportLimits = this.disableTeleportLimits;
-            config.bonusStartingMaterial = this.bonusStartingMaterial;
+            if (config == null) return;
+            foreach (PropertyInfo saveProp in SaveProperties)
+            {
+                if (!saveProp.CanRead || saveProp.Name == nameof(CurrentWaveNumber)) continue;
+                PropertyInfo configProp;
+                if (!ConfigProperties.TryGetValue(saveProp.Name, out configProp)) continue;
+                if (configProp.PropertyType != saveProp.PropertyType) continue;
+                configProp.SetValue(config, saveProp.GetValue(this));
+            }
             AdvLogger.LogInfo("Restored settings, trying to restore wave number now.");
-            // Restore the wave count
             SpawnWaveMode.setWaveCount(this.CurrentWaveNumber);
         }
     }
@@ -407,9 +246,10 @@ namespace AdventurePatch
         }
     }
 
-    // Patch the OpenSaveSlot method - FIXED parameter names to match the original method
+    // Patch TryOpenSaveSlot: the game loads adventures directly through it (LoadGameOptions calls
+    // TryOpenSaveSlot rather than the OpenSaveSlot wrapper, so patching OpenSaveSlot never fired).
     [HarmonyPatch(typeof(PlanetFileSaveLoad))]
-    [HarmonyPatch("OpenSaveSlot")]
+    [HarmonyPatch("TryOpenSaveSlot")]
     public class LoadAdventurePatch
     {
         static void Postfix(PlanetFile file, int i, SaveFileType type, ref bool __result)

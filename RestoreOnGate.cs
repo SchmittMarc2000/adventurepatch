@@ -155,16 +155,12 @@ namespace AdventurePatch
                     }
                 }
 
+                // Enemy salvage dumps are deliberately NOT converted into reward materials: the
+                // material value of destroyed enemies must not be added to any reward calculation.
                 var dumps = InstanceSpecification.i?.ResourceZones?.Dumps;
-                if (dumps != null)
+                if (dumps != null && dumps.Count > 0)
                 {
-                    foreach (var dump in dumps)
-                    {
-                        if (dump == null) continue;
-                        int amount = (int)(dump.Material.Quantity * InstanceSpecification.i.Header.CommonSettings.EnemyBlockDestroyedResourceDrop);
-                        resourcesToAdd += amount;
-                        AdvLogger.LogInfo($"[WarpPatch] Added {amount} from dump to total: {resourcesToAdd}");
-                    }
+                    AdvLogger.LogInfo($"[WarpPatch] Ignoring {dumps.Count} dump(s); enemy material cost is not converted into rewards.");
                 }
 
                 AdvLogger.LogInfo($"[WarpPatch] Recorded {_recordedEnemies.Count} enemies");

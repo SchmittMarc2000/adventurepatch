@@ -261,6 +261,22 @@ namespace AdventurePatch
                     AdvLogger.LogInfo($"[Restore] Copied: {fileName}");
                 }
 
+                // Carry the mod's settings/wave number over into the new adventure's ModData folder.
+                string quickConfig = Path.Combine(quicksaveDir, $"AdventurePatch_{sourceSlot}.json");
+                if (!File.Exists(quickConfig))
+                {
+                    string[] candidates = Directory.GetFiles(quicksaveDir, "AdventurePatch_*.json");
+                    if (candidates.Length > 0) quickConfig = candidates[0];
+                }
+                if (File.Exists(quickConfig))
+                {
+                    string modDataFolder = Path.Combine(destFolder, "ModData");
+                    Directory.CreateDirectory(modDataFolder);
+                    string destConfig = Path.Combine(modDataFolder, $"AdventurePatch_{destSlot}.json");
+                    File.Copy(quickConfig, destConfig, true);
+                    AdvLogger.LogInfo($"[Restore] Copied mod config to ModData: {Path.GetFileName(destConfig)}");
+                }
+
                 string newAdventureName = $"Restored_{saveName}_from_slot_{sourceSlot}";
 
                 foreach (string file in Directory.GetFiles(destFolder, "*.state"))
@@ -486,6 +502,21 @@ namespace AdventurePatch
                     if (fileName.StartsWith("AdventurePatch_")) continue;
                     File.Copy(file, Path.Combine(destFolder, fileName), true);
                     AdvLogger.LogInfo($"[QuickLoad] Copied: {fileName}");
+                }
+
+                // Carry the mod's settings/wave number over into the slot's ModData folder.
+                string quickConfig = Path.Combine(folderPath, $"AdventurePatch_{slot}.json");
+                if (!File.Exists(quickConfig))
+                {
+                    string[] candidates = Directory.GetFiles(folderPath, "AdventurePatch_*.json");
+                    if (candidates.Length > 0) quickConfig = candidates[0];
+                }
+                if (File.Exists(quickConfig))
+                {
+                    string modDataFolder = Path.Combine(destFolder, "ModData");
+                    Directory.CreateDirectory(modDataFolder);
+                    File.Copy(quickConfig, Path.Combine(modDataFolder, $"AdventurePatch_{slot}.json"), true);
+                    AdvLogger.LogInfo($"[QuickLoad] Copied mod config to ModData: AdventurePatch_{slot}.json");
                 }
 
                 // Find ModeChanger via reflection

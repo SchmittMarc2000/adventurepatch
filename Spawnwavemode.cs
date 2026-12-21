@@ -34,7 +34,7 @@ namespace AdventurePatch
         private static float waveDuration = 120f;
         private static int maxConcurrentEnemies = 10;
         private static float difficultyFromCost = 0;
-        private static float spawnDelay = 15f;
+        private static float spawnDelay = 20f;
         private static int enemiesKilled = 0;
         private static int enemiesToSpawn = 20;
         private static int enemiesSpawnedThisWave = 0;
@@ -81,12 +81,25 @@ namespace AdventurePatch
         public static ObjectId factionToSpawn = null;
         public int lastMessageTime = -1;
         private static float playerTeamCost;
-        private static float enemyTeamCost;
+        private static float effectivePlayerTeamCost;
         private static float minCost;
         private static float maxCost;
+        private static string debugRangesText = "";
+        private static float lastSpawnedEnemyCost = 0f;
+        public static string DebugRangesText => debugRangesText;
+        public static float LastSpawnedEnemyCost => lastSpawnedEnemyCost;
+        public static float RangeMinCost => minCost;
+        public static float RangeMaxCost => maxCost;
+        public static float PlayerCraftCost => playerTeamCost;
+        public static float EffectivePlayerCraftCost => effectivePlayerTeamCost;
+        public static string WaveTypeName => waveType.ToString();
+
+        public static void NotifyEnemySpawnedCost(float cost)
+        {
+            lastSpawnedEnemyCost = cost;
+        }
         private static List<MainConstruct> activeEnemies = new List<MainConstruct>();
         private Coroutine waveCoroutine;
-        private Coroutine spawnCoroutine;
         private static float waveStartTime;
         public static List<int> lastSpawnSegments;
 
@@ -173,7 +186,6 @@ namespace AdventurePatch
         public delegate void WaveEventHandler(int waveNumber);
         public static event WaveEventHandler OnWaveStart;
         public static event WaveEventHandler OnWaveComplete;
-        public static event WaveEventHandler OnWaveFailed;
 
         // Properties
         public static bool IsWaveActive => _instance != null && isWaveActive;
@@ -261,17 +273,13 @@ namespace AdventurePatch
 
         /// <summary>
         /// Number of enemies scheduled for a kill quota wave: always 5, plus one per
-        /// SecondsPerEnemy(effectiveTeamCost) of wave duration. In this mode the Difficulty Factor is
-        /// applied inversely compared to the rest of the wave mode: it is multiplied into the team
-        /// cost, so harder Danger Levels (factor &lt; 1) reduce the effective cost and increase the
-        /// total count, while easier levels (factor &gt; 1) reduce it. The enemy cost band still uses
-        /// the normal 1/factor scaling, so harder waves face more and costlier enemies.
+        /// SecondsPerEnemy(teamCost) of wave duration. The Danger Level is intentionally NOT applied
+        /// here: quota mode uses the same enemy cost range scaling as survive mode (1 / difficultyFactor),
+        /// so applying the factor to the count as well would make level 10 harder than survive mode.
         /// </summary>
-        public static int ComputeQuotaCount(float duration, float teamCost, int dangerLevel)
+        public static int ComputeQuotaCount(float duration, float teamCost)
         {
-            float factor = DifficultyFactorForLevel(dangerLevel);
-            float effectiveTeamCost = factor > 0f ? teamCost * factor : teamCost;
-            float secondsPerEnemy = SecondsPerEnemy(effectiveTeamCost);
+            float secondsPerEnemy = SecondsPerEnemy(teamCost);
             int extra = Mathf.Max(0, Mathf.RoundToInt(duration / secondsPerEnemy));
             return 5 + extra;
         }
@@ -561,12 +569,11 @@ namespace AdventurePatch
 
             if (killQuotaMode)
             {
-                float factor = DifficultyFactorForLevel(config.difficultyLevel);
-                // Kill quota mode applies the Difficulty Factor inversely: multiplying it into the
-                // team cost increases the enemy count at harder levels (factor < 1) and reduces it at
-                // easier levels, while the cost band still scales by 1/factor (costlier enemies).
-                float effectiveTeamCost = factor > 0f ? playerTeamCost * factor : playerTeamCost;
-                int quotaRequest = ComputeQuotaCount(waveDuration, playerTeamCost, config.difficultyLevel);
+                // Quota mode uses the same 1/difficultyFactor enemy cost range scaling as survive mode;
+                // the quota count itself depends only on duration and absolute team cost, so level 10
+                // is no harder than survive mode level 10.
+                float effectiveTeamCost = effectivePlayerTeamCost;
+                int quotaRequest = ComputeQuotaCount(waveDuration, effectiveTeamCost);
                 plannedSpawnList = AdventurePatchUtils.BuildWaveSpawnPlan(minCost, maxCost, quotaRequest, out int candidateCount);
                 if (plannedSpawnList.Count > 0)
                 {
@@ -643,24 +650,44 @@ namespace AdventurePatch
                 maxConcurrentEnemies = 5;
             }
         }
+        private static bool IsPrimeWave(int waveNumber)
+        {
+            if (waveNumber < 2) return false;
+            if (waveNumber % 2 == 0) return waveNumber == 2;
+            for (int d = 3; d * d <= waveNumber; d += 2)
+            {
+                if (waveNumber % d == 0) return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Wave type schedule: prime waves use the fewer/larger-enemy preset (takes precedence, so
+        /// wave 2 is a large-enemy wave), other odd waves the small-enemy swarm preset, even waves normal.
+        /// </summary>
+        private static WaveType DetermineWaveType(int waveNumber)
+        {
+            if (IsPrimeWave(waveNumber)) return WaveType.LargeEnemies;
+            if (waveNumber % 2 != 0) return WaveType.SmallEnemies;
+            return WaveType.Normal;
+        }
+
         private static void chooseWaveEncounter()
         {
-            playerTeamCost = AdventurePatchUtils.CalculatePlayerTeamCost();
-
-            Array waveValues = Enum.GetValues(typeof(WaveType));
-            Random random = new Random();
-            //waveType = (WaveType)waveValues.GetValue(random.Next(waveValues.Length)); //Random Wavetype Selection
-
-            AdvLogger.LogInfo($"[AdventurePatch Wavemode] Selected wave type: {waveType}");
+            effectivePlayerTeamCost = AdventurePatchUtils.CalculatePlayerTeamCost(out int playerCraftCount, out float rawCost);
+            playerTeamCost = rawCost;
+            waveType = DetermineWaveType(currentWave);
+            AdvLogger.LogInfo($"[AdventurePatch Wavemode] Selected wave type: {waveType} (wave {currentWave}), player craft cost: {playerTeamCost:F0} from {playerCraftCount} craft, effective: {effectivePlayerTeamCost:F0}");
             NetworkedInfoStore.Add("Chose wave type: " + waveType);
             setWaveType();
             CalculateRanges();
         }
         private static void CalculateRanges()
         {
-            float difficulty = AdventurePatchUtils.CalculateDifficulty(playerTeamCost);
+            float scaleCost = effectivePlayerTeamCost;
+            float difficulty = AdventurePatchUtils.CalculateDifficulty(scaleCost);
             difficultyFromCost = difficulty;
-            float costFraction = Mathf.Clamp01(playerTeamCost / 75000);
+            float costFraction = Mathf.Clamp01(scaleCost / 75000);
             float difficultyFraction  = Mathf.Clamp01(difficulty / 100);
             float doubleSpawnFraction = Mathf.Clamp01(difficulty / 40);
 
@@ -677,26 +704,32 @@ namespace AdventurePatch
             float min = Mathf.Lerp(lowRangeMin, highRangeMin , difficultyFraction);
             float max = Mathf.Lerp(lowRangeMin + rangeWidth, highRangeMin + rangeWidth, difficultyFraction);
 
-            // Kill Quota mode already applies the Difficulty Factor once through the quota count
-            // (effectiveTeamCost = teamCost * factor in ComputeQuotaCount). Scaling the enemy cost
-            // band by 1/factor as well would apply the Danger Level twice (compounding into much
-            // easier low levels and much harder level 10). Survive mode keeps the normal 1/factor scaling.
-            float rangeDifficultyScale = killQuotaMode ? 1f : (1f / difficultyFactor);
+            // Same Danger Level scaling as survive mode for both modes: harder levels face costlier
+            // enemies (1 / difficultyFactor), easier levels cheaper ones. The quota count does not
+            // apply the factor again, so quota mode level 10 is never harder than survive level 10.
+            float rangeDifficultyScale = 1f / difficultyFactor;
 
-            if (playerTeamCost < 75000)
+            if (scaleCost < 75000)
             {
                 minCost = Mathf.Lerp(5000f, 20000f, costFraction);
-                maxConcurrentEnemies = 15;
+                // Keep the large-enemy preset's lower concurrent cap; otherwise use the early-game cap.
+                maxConcurrentEnemies = waveType == WaveType.LargeEnemies ? 5 : 15;
             } else
             {
-                maxConcurrentEnemies = 10;
-                minCost = min * playerTeamCost * rangeDifficultyScale * lowCostFactor * planetFactor;
+                // Preserve the per-wave-type concurrent cap chosen in setWaveType (swarm 15, large 5, normal 10).
+                if (waveType == WaveType.SmallEnemies) maxConcurrentEnemies = 15;
+                else if (waveType == WaveType.LargeEnemies) maxConcurrentEnemies = 5;
+                else maxConcurrentEnemies = 10;
+                minCost = min * scaleCost * rangeDifficultyScale * lowCostFactor * planetFactor;
             }
-            maxCost = max * playerTeamCost * rangeDifficultyScale * lowCostFactor * planetFactor;
+            maxCost = max * scaleCost * rangeDifficultyScale * lowCostFactor * planetFactor;
             if (maxCost < 20000) {
                 maxCost = Math.Max(minCost * 1.5f, 20000);
             }
-            AdvLogger.LogInfo($"[AdventurePatch Wavemode] calculating ranges. min: {min:F2}/{(min * rangeDifficultyScale * lowCostFactor * planetFactor):F2}, max: {max:F2}/{(max * rangeDifficultyScale * lowCostFactor * planetFactor):F2}, difficulty: {difficulty:F2}, cost: {playerTeamCost:F2}, range scale: {rangeDifficultyScale:F2}");
+            float scaledMin = min * rangeDifficultyScale * lowCostFactor * planetFactor;
+            float scaledMax = max * rangeDifficultyScale * lowCostFactor * planetFactor;
+            debugRangesText = $"min: {min:F2}/{scaledMin:F2}, max: {max:F2}/{scaledMax:F2}, difficulty: {difficulty:F2}";
+            AdvLogger.LogInfo($"[AdventurePatch Wavemode] calculating ranges. min: {min:F2}/{scaledMin:F2}, max: {max:F2}/{scaledMax:F2}, difficulty: {difficulty:F2}, cost: {scaleCost:F2} (raw {playerTeamCost:F2}), range scale: {rangeDifficultyScale:F2}");
         }
         private string GetAdventureDisplayName()
         {
@@ -1115,22 +1148,6 @@ namespace AdventurePatch
         }
         
 
-        //private void FailWave()
-        //{
-        //    if (!isWaveActive) return;
-
-        //    isWaveActive = false;
-        //    if (waveCoroutine != null) StopCoroutine(waveCoroutine);
-
-        //    CleanupRemainingEnemies();
-        //    OnWaveFailed?.Invoke(currentWave);
-        //    AdvLogger.LogInfo($"[WaveMode] Wave {currentWave} failed! Time ran out.");
-        //    NetworkedInfoStore.Add($"Wave {currentWave} Failed!", 3f);
-
-        //    NetworkedInfoStore.Add($"You didn't defeat enough enemies in time. " + enemiesKilled + " were defeated" , 5f);
-        //    calculateRepaircostAndRepair();
-        //}
-
         private void StopWave()
         {
             if (!isWaveActive) return;
@@ -1173,8 +1190,13 @@ namespace AdventurePatch
                 return;
             }
 
-            List<uint> repairedIds = RepairAllAlliedConstructs();
-            List<uint> reloadedIds = ReloadAllAlliedConstructs();
+            double factionPaid = 0.0;
+            List<uint> repairedIds = RepairAllAlliedConstructs(ref factionPaid);
+            List<uint> reloadedIds = ReloadAllAlliedConstructs(ref factionPaid);
+            if (factionPaid > 0.0)
+            {
+                SyncResourcesToClients(InstanceSpecification.i?.GetFirstActivePlayerFaction(true));
+            }
             if (Net.IsServer)
             {
                 AP_SyncRpc.SendWaveRepairToClients(repairedIds);
@@ -1183,16 +1205,15 @@ namespace AdventurePatch
         }
 
         /// <summary>
-        /// Repairs every allied construct, paying from craft storage first and faction storage otherwise.
+        /// Repairs every allied construct, paying from faction commodities first and craft storage otherwise.
         /// Returns the network identities of the repaired constructs (used to sync the repair to modded clients).
         /// </summary>
-        public static List<uint> RepairAllAlliedConstructs()
+        public static List<uint> RepairAllAlliedConstructs(ref double factionPaid)
         {
             List<uint> repairedIds = new List<uint>();
             float totalCurrentCost = 0f;
             float totalMaxCost = 0f;
             double totalPaid = 0f;
-            double factionPaid = 0.0;
 
             var playerFaction = InstanceSpecification.i?.GetFirstActivePlayerFaction(true);
 
@@ -1200,7 +1221,10 @@ namespace AdventurePatch
             {
                 var construct = StaticConstructablesManager.Constructables[i];
                 if (construct == null) continue;
-                float current = construct.MainBasicsRestricted.GetResourceCost(ValueQueryType.AliveSubsAndDrones).Material; //currentlyalive
+                // Both queries must include the same things (the main craft and its subobjects); only the
+                // max query counts dead blocks. Including drones in the current query made crafts with
+                // living drones look cheaper (or free) to repair.
+                float current = construct.MainBasicsRestricted.GetResourceCost(ValueQueryType.AliveSub).Material; //currentlyalive
                 float max = construct.MainBasicsRestricted.GetResourceCost(ValueQueryType.IncludeSubObjects).Material;
                 AdvLogger.LogInfo($"current cost of craft: {current}, max cost of craft: {max}");
                 totalCurrentCost += current;
@@ -1255,11 +1279,10 @@ namespace AdventurePatch
                 }
             }
 
-            if (factionPaid > 0.0)
+            if (repairedIds.Count > 0 || totalPaid > 0.001)
             {
-                SyncResourcesToClients(playerFaction);
+                NetworkedInfoStore.Add($"Repair complete. Paid {Math.Abs(totalPaid)} Materials.");
             }
-            NetworkedInfoStore.Add($"Repair complete. Paid {Math.Abs(totalPaid)} Materials.");
             AdvLogger.LogInfo($"[AdventurePatch Wavemode] Repair complete. cost sum before: {totalCurrentCost}, max: {totalMaxCost} difference: {totalMaxCost - totalCurrentCost}, paid: {totalPaid}");
             return repairedIds;
         }
@@ -1482,15 +1505,14 @@ namespace AdventurePatch
         }
 
         /// <summary>
-        /// Reloads all allied constructs' weapons at the cost of the ammo material, paying from craft
-        /// storage first and faction storage otherwise. Constructs that cannot afford the reload are skipped.
+        /// Reloads all allied constructs' weapons at the cost of the ammo material, paying from faction
+        /// commodities first and craft storage otherwise. Constructs that cannot afford the reload are skipped.
         /// Returns the network identities of the reloaded constructs (used to sync to modded clients).
         /// </summary>
-        public static List<uint> ReloadAllAlliedConstructs()
+        public static List<uint> ReloadAllAlliedConstructs(ref double factionPaid)
         {
             List<uint> reloadedIds = new List<uint>();
             double totalPaid = 0d;
-            double factionPaid = 0d;
             var playerFaction = InstanceSpecification.i?.GetFirstActivePlayerFaction(true);
 
             for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
@@ -1552,10 +1574,6 @@ namespace AdventurePatch
                 }
             }
 
-            if (factionPaid > 0d)
-            {
-                SyncResourcesToClients(playerFaction);
-            }
             if (reloadedIds.Count > 0)
             {
                 NetworkedInfoStore.Add($"Weapons reloaded. Paid {Math.Abs(totalPaid):F0} Materials.");
@@ -1626,31 +1644,5 @@ namespace AdventurePatch
             enemyCraftCosts.Clear();
             WaveProgressBar.SetHostState(false, 0, currentWave);
         }
-        public static WaveInfo GetWaveInfo()
-        {
-            if (_instance == null || !isWaveActive)
-                return null;
-
-            return new WaveInfo
-            {
-                WaveNumber = currentWave,
-                EnemiesKilled = enemiesKilled,
-                EnemiesToSpawn = enemiesToSpawn,
-                TimeRemaining = waveDuration - (Time.time - waveStartTime),
-                IsActive = true
-            };
-        }
-    }
-
-    public class WaveInfo
-    {
-        public int WaveNumber;
-        public int EnemiesKilled;
-        public int EnemiesToSpawn;
-        public float TimeRemaining;
-        public bool IsActive;
-
-        public float Progress => EnemiesToSpawn > 0 ? (float)EnemiesKilled / EnemiesToSpawn : 0f;
-        public string FormattedTimeRemaining => $"{Mathf.Max(0, Mathf.FloorToInt(TimeRemaining / 60)):00}:{Mathf.Max(0, Mathf.FloorToInt(TimeRemaining % 60)):00}";
     }
 }

@@ -187,6 +187,7 @@ namespace AdventurePatch
             if (status == NetStatus.Disconnected)
             {
                 RestoreLocalSettings();
+                WaveProgressBar.Clear();
                 ModdedVersions.Clear();
                 _lastPushedSettingsJson = null;
                 _lastSyncedSettingsJson = null;
@@ -455,6 +456,18 @@ namespace AdventurePatch
             }
         }
 
+        /// <summary>Enumerates the other players currently connected to this host (never the host itself).</summary>
+        private static IEnumerable<IConnectionData> GetOtherPlayers()
+        {
+            var collection = NetSys.GetConnections<ClientData>()?.ConnectionData;
+            if (collection == null) yield break;
+            foreach (var connection in collection.EnumerateActiveConnections())
+            {
+                if (connection == null || connection.IsMine) continue;
+                yield return connection;
+            }
+        }
+
         /// <summary>
         /// True when there are no other connected players, or every other player in the session
         /// announced that they run AdventurePatch (and can therefore apply the wave repair and
@@ -483,11 +496,9 @@ namespace AdventurePatch
                     }
                     return _receivedHostSettings;
                 }
-                var collection = NetSys.GetConnections<ClientData>()?.ConnectionData;
-                if (collection == null) return false;
-                foreach (var connection in collection.EnumerateActiveConnections())
+                if (NetSys.GetConnections<ClientData>()?.ConnectionData == null) return false;
+                foreach (var connection in GetOtherPlayers())
                 {
-                    if (connection == null || connection.IsMine) continue;
                     if (!ModdedVersions.ContainsKey(connection.UniqueId)) return false;
                 }
                 return true;
@@ -562,13 +573,10 @@ namespace AdventurePatch
             try
             {
                 if (!Net.IsServer || string.IsNullOrEmpty(message)) return;
-                var collection = NetSys.GetConnections<ClientData>()?.ConnectionData;
-                if (collection == null) return;
                 bool ensured = false;
                 INetworkIdentity vanillaIdentity = null;
-                foreach (var connection in collection.EnumerateActiveConnections())
+                foreach (var connection in GetOtherPlayers())
                 {
-                    if (connection == null || connection.IsMine) continue;
                     if (ModdedVersions.ContainsKey(connection.UniqueId))
                     {
                         if (!ensured)
@@ -606,11 +614,8 @@ namespace AdventurePatch
                 if (!Net.IsServer) return;
                 EnsureRegistered();
                 if (!IsRegistered) return;
-                var collection = NetSys.GetConnections<ClientData>()?.ConnectionData;
-                if (collection == null) return;
-                foreach (var connection in collection.EnumerateActiveConnections())
+                foreach (var connection in GetOtherPlayers())
                 {
-                    if (connection == null || connection.IsMine) continue;
                     if (!ModdedVersions.ContainsKey(connection.UniqueId)) continue;
                     NetSys.System.SendMessageFromHostToOnePlayer(_identity,
                         nameof(AP_RpcListener.AP_Client_ReceiveWaveProgress), connection,
@@ -632,12 +637,9 @@ namespace AdventurePatch
             try
             {
                 if (!Net.IsServer || string.IsNullOrEmpty(message)) return;
-                var collection = NetSys.GetConnections<ClientData>()?.ConnectionData;
-                if (collection == null) return;
                 INetworkIdentity vanillaIdentity = null;
-                foreach (var connection in collection.EnumerateActiveConnections())
+                foreach (var connection in GetOtherPlayers())
                 {
-                    if (connection == null || connection.IsMine) continue;
                     if (ModdedVersions.ContainsKey(connection.UniqueId)) continue;
                     if (vanillaIdentity == null)
                         vanillaIdentity = NetSys.System.NetworkIdentities.MakeOrGetUniqueIdentity(0u);
@@ -689,9 +691,8 @@ namespace AdventurePatch
                     IsHost = true
                 });
             }
-            foreach (var connection in collection.EnumerateActiveConnections())
+            foreach (var connection in GetOtherPlayers())
             {
-                if (connection.IsMine) continue;
                 string version;
                 bool hasMod = ModdedVersions.TryGetValue(connection.UniqueId, out version);
                 roster.Add(new AP_PlayerStatus

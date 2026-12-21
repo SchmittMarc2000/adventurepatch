@@ -44,14 +44,12 @@ namespace AdventurePatch
             public bool AdjustWincon { get; set; } = true;
             public bool MaterialScaling { get; set; } = false;
             public int ScalingOffset {  get; set; } = -5;
-            public int maxEnemySpawns { get; set; } = 0;
             public bool waveMode { get; set; } = false;
 
             public bool challengeMode { get; set; } = false;
             public float waveDuration { get; set; } = 360f;
             // false = Survive X seconds (hack and slay), true = kill quota mode (wave ends when all spawned enemies are destroyed)
             public bool waveKillQuota { get; set; } = false;
-            public float spawnDelay { get; set; } = 15f;
             public int difficultyLevel { get; set; } = 0;
             public bool autoIncreaseDifficulty { get; set; } = true;
             public float autoIncreaseTime { get; set; } = 30f;
@@ -70,7 +68,12 @@ namespace AdventurePatch
 
             public bool testDistribution { get; set; } = false;
 
-            public bool customRounds { get; set; } = false;
+            // When true, nukes/rammers/fast fliers/spacecraft are not filtered or penalized during
+            // wave enemy selection; instead they spawn at twice the normal spawn distance.
+            public bool spawnDangerousEnemiesFar { get; set; } = true;
+
+            // Debug HUD panel: shows the wave spawn range calculation and last spawned enemy cost.
+            public bool showDebugPanel { get; set; } = false;
 
             //public bool EnemyDropChanges { get; set; } = false;
 
@@ -110,13 +113,11 @@ namespace AdventurePatch
         public bool MaterialScaling { get => Internal.MaterialScaling; set => Internal.MaterialScaling = value; }
         public int ScalingOffset { get => Internal.ScalingOffset; set => Internal.ScalingOffset = value; }
         public float SpawnTimeout { get => Internal.SpawnTimeout; set => Internal.SpawnTimeout = value; }
-        public int maxEnemySpawns { get => Internal.maxEnemySpawns; set => Internal.maxEnemySpawns = value; }
 
         public bool waveMode { get => Internal.waveMode; set => Internal.waveMode = value; }
         public bool challengeMode { get => Internal.challengeMode; set => Internal.challengeMode = value; }
         public float waveDuration { get => Internal.waveDuration; set => Internal.waveDuration = value; }
         public bool waveKillQuota { get => Internal.waveKillQuota; set => Internal.waveKillQuota = value; }
-        public float spawnDelay { get => Internal.spawnDelay; set => Internal.spawnDelay = value; }
         public int difficultyLevel { get => Internal.difficultyLevel; set => Internal.difficultyLevel = value; }
 
         public int bonusStartingMaterial { get => Internal.bonusStartingMaterial; set => Internal.bonusStartingMaterial = value; }
@@ -130,8 +131,8 @@ namespace AdventurePatch
         public KeyCode StopWaveKey { get => Internal.StopWaveKey; set => Internal.StopWaveKey = value; }
 
         public bool testDistribution { get => Internal.testDistribution; set => Internal.testDistribution = value; }
-
-        public bool customRounds { get => Internal.customRounds; set => Internal.customRounds = value; }
+        public bool spawnDangerousEnemiesFar { get => Internal.spawnDangerousEnemiesFar; set => Internal.spawnDangerousEnemiesFar = value; }
+        public bool showDebugPanel { get => Internal.showDebugPanel; set => Internal.showDebugPanel = value; }
 
 
     }

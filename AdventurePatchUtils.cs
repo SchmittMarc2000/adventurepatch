@@ -107,10 +107,56 @@ namespace AdventurePatch
             }
             return count;
         }
-        public static int CalculatePlayerTeamCost()
+        // Multiple player craft are weaker than a single craft of the same total cost (each needs its
+        // own weapons, armour, ...), so the effective team cost is reduced for each additional craft.
+        // The reduction is weighted by how similar the craft costs are: at equal cost each additional
+        // craft gives a deduction scaled by the normalized Shannon entropy of the cost shares. A fleet
+        // dominated by one large craft (e.g. 80/10/6/4%) gets a lower reduction than 4x25%.
+        private const float MultipleCraftCostFactorPerExtraCraft = 0.85f;
+        private const float MultipleCraftCostReductionFloor = 0.6f;
+
+        /// <summary>Effective team cost after the similarity-weighted multiple-craft reduction.</summary>
+        public static float GetEffectiveTeamCost(IList<float> craftCosts)
+        {
+            if (craftCosts == null || craftCosts.Count == 0) return 0f;
+            int craftCount = craftCosts.Count;
+            float rawCost = 0f;
+            for (int i = 0; i < craftCount; i++)
+            {
+                if (craftCosts[i] > 0f) rawCost += craftCosts[i];
+            }
+            if (craftCount <= 1 || rawCost <= 0f) return rawCost;
+
+            // Normalized entropy of the cost shares: 1 when all craft cost the same, lower when the
+            // fleet is dominated by one (or a few) expensive craft.
+            double entropy = 0.0;
+            int positiveCount = 0;
+            for (int i = 0; i < craftCount; i++)
+            {
+                float cost = craftCosts[i];
+                if (cost <= 0f) continue;
+                positiveCount++;
+                double share = cost / rawCost;
+                entropy -= share * Math.Log(share);
+            }
+            double maxEntropy = positiveCount > 1 ? Math.Log(positiveCount) : 0.0;
+            double similarity = maxEntropy > 0.0 ? entropy / maxEntropy : 1.0;
+            similarity = Math.Min(1.0, Math.Max(0.0, similarity));
+
+            float equalCostFactor = (float)Math.Pow(MultipleCraftCostFactorPerExtraCraft, craftCount - 1);
+            equalCostFactor = Math.Max(MultipleCraftCostReductionFloor, equalCostFactor);
+            float reduction = (1f - equalCostFactor) * (float)similarity;
+            return rawCost * (1f - reduction);
+        }
+
+        /// <summary>
+        /// Sums up the alive material cost of every player craft and applies the multiple-craft
+        /// reduction. Returns the effective team cost; rawCost and craftCount are provided separately.
+        /// </summary>
+        public static float CalculatePlayerTeamCost(out int craftCount, out float rawCost)
         {
             float materialCost = 0f;
-            int count = 0;
+            List<float> craftCosts = new List<float>();
             for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
             {
                 var construct = StaticConstructablesManager.Constructables[i];
@@ -122,10 +168,18 @@ namespace AdventurePatch
                 {
                     continue;
                 }
-                count++;
-                materialCost += force.Source.GetResourceCost(ValueQueryType.AliveSub).Material;
+                float cost = force.Source.GetResourceCost(ValueQueryType.AliveSub).Material;
+                craftCosts.Add(cost);
+                materialCost += cost;
             }
-            return (int)materialCost;
+            craftCount = craftCosts.Count;
+            rawCost = materialCost;
+            return GetEffectiveTeamCost(craftCosts);
+        }
+
+        public static int CalculatePlayerTeamCost()
+        {
+            return (int)CalculatePlayerTeamCost(out _, out _);
         }
         public static int CalculateDifficulty(double materialCost)
         {
@@ -203,10 +257,56 @@ namespace AdventurePatch
         {
             public WorldSpecificationFactionDesign Design;
             public float Cost;
+            public int Segment;
         }
 
         private const int WaveSegmentCount = 8;
-        private const float WaveSegmentOffset = 1.75f;
+        // First-order Markov transition matrix over the 8 cost segments: SegmentTransition[prev, next].
+        // Symmetric and doubly stochastic (uniform stationary distribution -> every segment is equally
+        // likely over time), with affinity to segments on the opposite side of the range:
+        // generated from A(i,j) = exp(-((i+j-7)^2)/(2*2.4^2)) + 0.08 and Sinkhorn-balanced.
+        private static readonly float[,] SegmentTransition =
+        {
+            { 0.0271f, 0.0299f, 0.0422f, 0.0682f, 0.1114f, 0.1708f, 0.2403f, 0.3101f },
+            { 0.0299f, 0.0393f, 0.0600f, 0.0935f, 0.1368f, 0.1817f, 0.2185f, 0.2403f },
+            { 0.0422f, 0.0600f, 0.0883f, 0.1233f, 0.1562f, 0.1774f, 0.1817f, 0.1708f },
+            { 0.0682f, 0.0935f, 0.1233f, 0.1490f, 0.1615f, 0.1562f, 0.1368f, 0.1114f },
+            { 0.1114f, 0.1368f, 0.1562f, 0.1615f, 0.1490f, 0.1233f, 0.0935f, 0.0682f },
+            { 0.1708f, 0.1817f, 0.1774f, 0.1562f, 0.1233f, 0.0883f, 0.0600f, 0.0422f },
+            { 0.2403f, 0.2185f, 0.1817f, 0.1368f, 0.0935f, 0.0600f, 0.0393f, 0.0299f },
+            { 0.3101f, 0.2403f, 0.1708f, 0.1114f, 0.0682f, 0.0422f, 0.0299f, 0.0271f }
+        };
+
+        private static readonly string[] WaveSpawnPenaltyExceptions = { "Scrapper", "Piraiba", "Panjandrum", "Pandemonium" };
+
+        private static bool IsFastFlierDesign(WorldSpecificationFactionDesign design, int blueprintCost)
+        {
+            return blueprintCost < 50000 && design.CSI.TopSpeed > 120;
+        }
+
+        private static bool IsNukeOrRammerDesign(WorldSpecificationFactionDesign design, int blueprintCost)
+        {
+            if (blueprintCost >= 100000) return false;
+            if (design.CSI.MeleePower <= 4 && !(design.CSI.TotalFirepower < 1 && blueprintCost > 5000)) return false;
+            return Array.IndexOf(WaveSpawnPenaltyExceptions, design.Name) < 0;
+        }
+
+        private static bool IsSpacecraftDesign(WorldSpecificationFactionDesign design)
+        {
+            return design.BlueprintType == enumBlueprintType.Spacecraft;
+        }
+
+        /// <summary>
+        /// Designs the legacy selection nerfs applied to nukes, rammers, fast fliers and spacecraft.
+        /// With the "spawn dangerous enemies twice as far away" flag enabled these are selected normally
+        /// and spawned at twice the normal distance instead.
+        /// </summary>
+        private static bool IsDangerousWaveSpawnDesign(WorldSpecificationFactionDesign design, int blueprintCost)
+        {
+            return IsFastFlierDesign(design, blueprintCost)
+                || IsNukeOrRammerDesign(design, blueprintCost)
+                || IsSpacecraftDesign(design);
+        }
 
         /// <summary>
         /// Evaluates which craft might possibly spawn for the given cost range and returns them as an
@@ -216,7 +316,8 @@ namespace AdventurePatch
         {
             List<WaveCandidate> candidates = new List<WaveCandidate>();
             if (max <= min) return candidates;
-            List<string> exceptions = new List<string> { "Scrapper", "Piraiba", "Panjandrum", "Pandemonium" };
+            var config = ProfileManager.Instance?.GetModule<AP_MConfig>();
+            bool dangerousEnemiesFar = config != null && config.spawnDangerousEnemiesFar;
             float segmentWidth = (max - min) / WaveSegmentCount;
             IEnumerable<WorldSpecificationFactionDesign> fullEnemyList = (from t in FactionSpecifications.i.Factions
                                                                           where t.InstanceOfFaction.eController == FactionController.AI_General
@@ -228,30 +329,33 @@ namespace AdventurePatch
 
                 float actualCost = (float)design.GetBlueprintFile().MaterialCost;
                 int enemyspawncost = (int)actualCost;
-                if (enemyspawncost < 50000 && design.CSI.TopSpeed > 120) continue; // fast fliers be damned
                 float chancePenalty = 1f;
-                if (enemyspawncost < 100000 && (design.CSI.MeleePower > 4 || (design.CSI.TotalFirepower < 1 && enemyspawncost > 5000)))
+                if (!dangerousEnemiesFar)
                 {
-                    // nuke or rammer
-                    if (!exceptions.Contains(design.Name))
+                    if (enemyspawncost < 50000 && design.CSI.TopSpeed > 120) continue; // fast fliers be damned
+                    if (enemyspawncost < 100000 && (design.CSI.MeleePower > 4 || (design.CSI.TotalFirepower < 1 && enemyspawncost > 5000)))
                     {
-                        if (enemyspawncost < 25000) continue;
-                        if (enemyspawncost < 35000)
+                        // nuke or rammer
+                        if (Array.IndexOf(WaveSpawnPenaltyExceptions, design.Name) < 0)
                         {
-                            enemyspawncost *= 2;
-                            chancePenalty *= 0.5f;
-                        }
-                        else
-                        {
-                            enemyspawncost *= 2;
-                            chancePenalty *= 0.25f;
+                            if (enemyspawncost < 25000) continue;
+                            if (enemyspawncost < 35000)
+                            {
+                                enemyspawncost *= 2;
+                                chancePenalty *= 0.5f;
+                            }
+                            else
+                            {
+                                enemyspawncost *= 2;
+                                chancePenalty *= 0.25f;
+                            }
                         }
                     }
-                }
-                if (design.BlueprintType == enumBlueprintType.Spacecraft)
-                {
-                    enemyspawncost *= 2;
-                    chancePenalty *= 0.5f;
+                    if (design.BlueprintType == enumBlueprintType.Spacecraft)
+                    {
+                        enemyspawncost *= 2;
+                        chancePenalty *= 0.5f;
+                    }
                 }
                 if (enemyspawncost <= min || enemyspawncost >= max) continue;
 
@@ -268,26 +372,17 @@ namespace AdventurePatch
             return candidates;
         }
 
-        private static int GetTargetSegment()
+        /// <summary>Segment of the most recently picked enemy (-1 when there is no history yet).</summary>
+        private static int GetPreviousSegment()
         {
-            int targetSegment = WaveSegmentCount / 2;
             if (SpawnWaveMode.lastSpawnSegments != null && SpawnWaveMode.lastSpawnSegments.Count > 0)
             {
-                int historyCount = Mathf.Min(SpawnWaveMode.lastSpawnSegments.Count, 3);
-                float avgSegment = 0f;
-                for (int idx = 0; idx < historyCount; idx++)
-                {
-                    avgSegment += SpawnWaveMode.lastSpawnSegments[idx];
-                }
-                avgSegment /= historyCount;
-                if (avgSegment < (2f + WaveSegmentOffset)) targetSegment = WaveSegmentCount - 2; // was low, go high
-                else if (avgSegment > WaveSegmentCount - (3f + WaveSegmentOffset)) targetSegment = 1; // was high, go low
-                else targetSegment = (WaveSegmentCount - 1) - Mathf.RoundToInt(avgSegment); // opposite side
+                return Mathf.Clamp(SpawnWaveMode.lastSpawnSegments[0], 0, WaveSegmentCount - 1);
             }
-            return targetSegment;
+            return -1;
         }
 
-        private static float GetCandidateWeight(WaveCandidate candidate, int targetSegment, float difficultyFactor, bool waveMode)
+        private static float GetCandidateWeight(WaveCandidate candidate, int previousSegment, float difficultyFactor, bool waveMode)
         {
             float chanceFactor = 1f;
             if (waveMode)
@@ -301,12 +396,10 @@ namespace AdventurePatch
                     chanceFactor *= 10f;
                 }
             }
-            int distanceToTarget = Mathf.Abs(candidate.Segment - targetSegment);
-            float segmentMultiplier = 1f;
-            if (distanceToTarget == 0) segmentMultiplier = 4f;
-            else if (distanceToTarget == 1) segmentMultiplier = 3f;
-            else if (distanceToTarget == 2) segmentMultiplier = 2f;
-            else if (distanceToTarget > 2) segmentMultiplier = 3f / distanceToTarget;
+            // Markov transition weight from the previously picked segment to this candidate's segment.
+            float transitionWeight = previousSegment >= 0
+                ? SegmentTransition[previousSegment, candidate.Segment]
+                : 1f;
 
             float difficultyBias = 1f;
             if (difficultyFactor < 1f)
@@ -318,17 +411,17 @@ namespace AdventurePatch
                 difficultyBias = 1f - (difficultyFactor - 1f) * (1f - candidate.Segment / (float)WaveSegmentCount);
                 difficultyBias = Mathf.Max(0.5f, difficultyBias);
             }
-            return 0.13f * candidate.Design.AdventureModeChance * candidate.ChancePenalty * chanceFactor * difficultyBias * segmentMultiplier;
+            return 0.13f * candidate.Design.AdventureModeChance * candidate.ChancePenalty * chanceFactor * difficultyBias * transitionWeight;
         }
 
-        private static WaveCandidate PickWeighted(List<WaveCandidate> candidates, int targetSegment, float difficultyFactor, bool waveMode)
+        private static WaveCandidate PickWeighted(List<WaveCandidate> candidates, int previousSegment, float difficultyFactor, bool waveMode)
         {
             if (candidates.Count == 0) return null;
             double total = 0.0;
             double[] weights = new double[candidates.Count];
             for (int i = 0; i < candidates.Count; i++)
             {
-                double w = GetCandidateWeight(candidates[i], targetSegment, difficultyFactor, waveMode);
+                double w = GetCandidateWeight(candidates[i], previousSegment, difficultyFactor, waveMode);
                 if (double.IsNaN(w) || double.IsInfinity(w) || w < 0) w = 0;
                 weights[i] = w;
                 total += w;
@@ -386,10 +479,10 @@ namespace AdventurePatch
                         if (filtered.Count > 0) remaining = filtered;
                     }
                 }
-                int targetSegment = GetTargetSegment();
-                WaveCandidate pick = PickWeighted(remaining, targetSegment, difficultyFactor, waveMode);
+                int previousSegment = GetPreviousSegment();
+                WaveCandidate pick = PickWeighted(remaining, previousSegment, difficultyFactor, waveMode);
                 if (pick == null) break;
-                plan.Add(new WavePlanEntry { Design = pick.Design, Cost = pick.ActualCost });
+                plan.Add(new WavePlanEntry { Design = pick.Design, Cost = pick.ActualCost, Segment = pick.Segment });
                 remaining.Remove(pick);
                 SpawnWaveMode.lastSpawnSegments.Insert(0, pick.Segment);
                 if (SpawnWaveMode.lastSpawnSegments.Count > 5)
@@ -402,6 +495,13 @@ namespace AdventurePatch
                 }
             }
             AdvLogger.LogInfo($"[AdventurePatch UTILS] Predetermined {plan.Count} wave enemies from {candidates.Count} candidate craft (requested {maxCount}).");
+            AdvLogger.LogInfo("[AdventurePatch UTILS] Assembling spawn queue:");
+            for (int i = 0; i < plan.Count; i++)
+            {
+                WavePlanEntry entry = plan[i];
+                string designName = entry.Design != null && !string.IsNullOrEmpty(entry.Design.Name) ? entry.Design.Name : "?";
+                AdvLogger.LogInfo($"[AdventurePatch UTILS] {i + 1}. bucket {entry.Segment + 1} {designName}");
+            }
             return plan;
         }
 
@@ -412,23 +512,19 @@ namespace AdventurePatch
                 int[] segmentCounts = new int[WaveSegmentCount];
                 Dictionary<string, int> nameCounts = new Dictionary<string, int>();
                 List<WaveCandidate> pool = new List<WaveCandidate>(candidates);
-                List<int> history = new List<int>();
                 float difficultyFactor = SpawnWaveMode.getDifficultyFactor();
                 bool waveMode = ProfileManager.Instance.GetModule<AP_MConfig>().waveMode;
                 int picks = 0;
-                for (int i = 0; i < 1000; i++)
+                int previousSegment = -1;
+                for (int i = 0; i < 25000; i++)
                 {
-                    int targetSegment = history.Count > 0
-                        ? ((WaveSegmentCount - 1) - history[0])
-                        : WaveSegmentCount / 2;
-                    WaveCandidate pick = PickWeighted(pool, targetSegment, difficultyFactor, waveMode);
+                    WaveCandidate pick = PickWeighted(pool, previousSegment, difficultyFactor, waveMode);
                     if (pick == null) break;
                     picks++;
                     segmentCounts[pick.Segment]++;
                     string name = pick.Design.Name ?? "?";
                     nameCounts[name] = nameCounts.TryGetValue(name, out int c) ? c + 1 : 1;
-                    history.Insert(0, pick.Segment);
-                    if (history.Count > 3) history.RemoveAt(history.Count - 1);
+                    previousSegment = pick.Segment;
                 }
                 AdvLogger.LogInfo($"[AdventurePatch UTILS] TEST distribution: {picks} simulated picks from {candidates.Count} candidates in {min:F0}..{max:F0}");
                 for (int i = 0; i < WaveSegmentCount; i++)
@@ -480,8 +576,8 @@ namespace AdventurePatch
                 return false;
             }
             if (SpawnWaveMode.lastSpawnSegments == null) SpawnWaveMode.lastSpawnSegments = new List<int>();
-            int targetSegment = GetTargetSegment();
-            WaveCandidate pick = PickWeighted(candidates, targetSegment, SpawnWaveMode.getDifficultyFactor(), config.waveMode);
+            int previousSegment = GetPreviousSegment();
+            WaveCandidate pick = PickWeighted(candidates, previousSegment, SpawnWaveMode.getDifficultyFactor(), config.waveMode);
             if (pick == null) return false;
             SpawnWaveMode.lastSpawnSegments.Insert(0, pick.Segment);
             if (SpawnWaveMode.lastSpawnSegments.Count > 5)
@@ -533,6 +629,15 @@ namespace AdventurePatch
                     spawnrange = Math.Min(spawnrange, 4000);
                     AdvLogger.LogInfo($"[AdventurePatch UTILS] A fast craft has been shifted back, to allow the player some more breathing room. new spawnrange: {spawnrange}");
                 }
+                if (config.spawnDangerousEnemiesFar)
+                {
+                    int blueprintCost = (int)design.GetBlueprintFile().MaterialCost;
+                    if (IsDangerousWaveSpawnDesign(design, blueprintCost))
+                    {
+                        spawnrange *= 2f;
+                        AdvLogger.LogInfo($"[AdventurePatch UTILS] Dangerous enemy '{design.Name}' spawns twice as far away. new spawnrange: {spawnrange}");
+                    }
+                }
                 if (config.waveMode)
                 {
                     SpawnWaveMode.NotifyEnemySpawnRange(spawnrange);
@@ -570,6 +675,7 @@ namespace AdventurePatch
                         null,
                         null);
                 }
+                SpawnWaveMode.NotifyEnemySpawnedCost((float)design.GetBlueprintFile().MaterialCost);
                 return true;
             }
             catch (Exception ex)

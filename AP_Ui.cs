@@ -4,7 +4,6 @@ using BrilliantSkies.Core.Logger;
 using BrilliantSkies.Core.Networking;
 using BrilliantSkies.Core.Timing;
 using BrilliantSkies.Core.Types;
-using BrilliantSkies.Core.Types;
 using BrilliantSkies.Core.UiSounds;
 using BrilliantSkies.Core.Units;
 using BrilliantSkies.Ftd.Autosave;
@@ -14,7 +13,6 @@ using BrilliantSkies.Ftd.Planets;
 using BrilliantSkies.Ftd.Planets.Instances;
 using BrilliantSkies.Ftd.Planets.LoadingAndSaving;
 using BrilliantSkies.Localisation;
-using BrilliantSkies.PlayerProfiles;
 using BrilliantSkies.PlayerProfiles;
 using BrilliantSkies.PlayerProfiles._Modules._KeyMapping;
 using BrilliantSkies.Ui.Consoles;
@@ -39,16 +37,11 @@ using HarmonyLib;
 using JetBrains.Annotations;
 using NetInfrastructure;
 using System;
-using System;
 using System.Collections.Generic;
-using System.Collections.Generic;
-using System.Linq;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text;
-using System.Threading.Tasks;
 using System.Threading.Tasks;
 using Ui.Consoles.Examples;
 using Ui.Displayer.Types.Examples;
@@ -79,49 +72,33 @@ namespace AdventurePatch
         public static AP_Ui Instance { get; private set; }
         public void adventureWarp(string gatetype = "alone", int difficultyoffset = 0)
         {
-            bool NotAdventure = !InstanceSpecification.i.Header.IsAdventure;
-            if(NotAdventure)
+            if (!InstanceSpecification.i.Header.IsAdventure)
             {
                 AdvLogger.LogInfo("AdventureWarp called in non-adventure mode, aborting warp.");
                 return;
             }
             if (Net.IsClient) return;
+
+            WarpGateType gateType;
             switch (gatetype)
             {
-                case "alone":
-                    if (Net.IsServer)
-                    {
-                        InstantComs.GetSingleton().SendRpc(new RpcRequest(delegate (INetworkIdentity n)
-                        {
-                            ServerOutgoingRpcs.ChangeWarpPlane(n, WarpGateType.Alone, InstanceSpecification.i.Adventure.PrimaryForceUniversePosition);
-                        }));
-                    }
-                    AdventureModeProgression.Common_DoWarp(WarpGateType.Alone, InstanceSpecification.i.Adventure.PrimaryForceUniversePosition);
-                    break;
-                case "easier":
-                    if (Net.IsServer)
-                    {
-                        InstantComs.GetSingleton().SendRpc(new RpcRequest(delegate (INetworkIdentity n)
-                        {
-                            ServerOutgoingRpcs.ChangeWarpPlane(n, WarpGateType.Easier, InstanceSpecification.i.Adventure.PrimaryForceUniversePosition);
-                        }));
-                    }
-                    AdventureModeProgression.Common_DoWarp(WarpGateType.Easier, InstanceSpecification.i.Adventure.PrimaryForceUniversePosition);
-                    break;
-                case "harder":
-                    if (Net.IsServer)
-                    {
-                        InstantComs.GetSingleton().SendRpc(new RpcRequest(delegate (INetworkIdentity n)
-                        {
-                            ServerOutgoingRpcs.ChangeWarpPlane(n, WarpGateType.Harder, InstanceSpecification.i.Adventure.PrimaryForceUniversePosition);
-                        }));
-                    }
-                    AdventureModeProgression.Common_DoWarp(WarpGateType.Harder, InstanceSpecification.i.Adventure.PrimaryForceUniversePosition);
-                    break;
+                case "alone": gateType = WarpGateType.Alone; break;
+                case "easier": gateType = WarpGateType.Easier; break;
+                case "harder": gateType = WarpGateType.Harder; break;
                 default:
                     AdvLogger.LogInfo("Invalid warp gate type specified: " + gatetype);
                     return;
             }
+
+            Vector3d position = InstanceSpecification.i.Adventure.PrimaryForceUniversePosition;
+            if (Net.IsServer)
+            {
+                InstantComs.GetSingleton().SendRpc(new RpcRequest(delegate (INetworkIdentity n)
+                {
+                    ServerOutgoingRpcs.ChangeWarpPlane(n, gateType, position);
+                }));
+            }
+            AdventureModeProgression.Common_DoWarp(gateType, position);
         }
 
         public static void spawnResourceZone()
@@ -168,58 +145,13 @@ namespace AdventurePatch
         }
         private void repairAllAllied()
         {
-            // Loop through all constructs
             for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
             {
                 MainConstruct mainConstruct = StaticConstructablesManager.Constructables[i];
-
-                // Check if it's an allied construct (same team as player)
-                bool isAllied = mainConstruct != null && mainConstruct.GetTeam() == GAME_STATE.MyTeam;
-
-                if (isAllied)
+                if (mainConstruct != null && mainConstruct.GetTeam() == GAME_STATE.MyTeam)
                 {
-                    // Repair this allied construct
-                    RepairConstruct(mainConstruct);
+                    AdventurePatchUtils.RepairConstruct(mainConstruct);
                 }
-            }
-        }
-
-        private static void RepairConstruct(AllConstruct C)
-        {
-            if (C.State == enumConstructableState.scrapping)
-            {
-                return;
-            }
-
-            // Extinguish all fires
-            for (int num = C.Main.FireRestricted.Fires.Count; num > 0; num--)
-            {
-                Fire fire = C.Main.FireRestricted.Fires[num - 1];
-                fire.FuelInfo.Fuel = 0f;
-            }
-
-            // Repair all blocks
-            List<Block> blocks = C.AllBasics.AliveAndDead.Blocks;
-            for (int num2 = blocks.Count - 1; num2 >= 0; num2--)
-            {
-                Block block = blocks[num2];
-                if (!block.IsAlive)
-                {
-                    block.RepairToBlock();
-                    C.BlockRepairedSoPerformAllActions(block);
-                }
-                else if (block.GetCurrentHealth() != block.MaximumHealth)
-                {
-                    block.SetCurrentHealth(block.MaximumHealth);
-                    block.ChunkStuff.RequestChunkColorOrVisibilityChange();
-                    block.FireDamageFraction = 0f;
-                }
-            }
-
-            // Recursively repair all subconstructs
-            foreach (SubConstruct subConstruct in C.AllBasics.SubConstructList)
-            {
-                RepairConstruct(subConstruct);
             }
         }
 
@@ -414,12 +346,6 @@ namespace AdventurePatch
                         : "Your settings changes are applied to the whole game.")
                     : "")));
 
-            //gameplaySettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-            //    "Enable Custom encounters",
-            //    "Enable Custom encounters, which are random enemy spawn events.",
-            //    (AP_MConfig I, bool b) => I.EnableCustomEncounters = b,
-            //    (AP_MConfig I) => I.EnableCustomEncounters));
-
             ScreenSegmentTable waveModeSettings = CreateTableSegment(3, 15);
             waveModeSettings.SqueezeTable = false;
             waveModeSettings.NameWhereApplicable = "Wave Mode Settings";
@@ -444,22 +370,17 @@ namespace AdventurePatch
                 "Kill Quota mode",
                 "Off: Survive X Seconds (hack and slay) - the wave ends when the wave duration runs out. " +
                 "On: the wave has a quota of enemies to kill. The scheduled enemies are predetermined at wave start from the craft that can spawn; " +
-                "5 enemies always spawn plus one per 'seconds per enemy' of wave duration (18s at low team cost, ~30s at 200k, 45s at 400k, 60s at 800k+, " +
-                "scaled by the Danger Level so harder waves spawn fewer, costlier enemies). Higher Danger Levels require a higher percentage of the scheduled enemies to be killed (50% at level 1 up to 100% at level 10).",
+                "5 enemies always spawn plus one per 'seconds per enemy' of wave duration (18s at low team cost, ~30s at 200k, 45s at 400k, 60s at 800k+). " +
+                "The Danger Level applies the same enemy cost range scaling as survive mode (harder waves face costlier enemies, easier waves weaker ones and slower spawns) and the required destruction percentage (50% at level 1 up to 90% at level 10).",
                 (AP_MConfig I, bool b) => I.waveKillQuota = b,
                 (AP_MConfig I) => I.waveKillQuota));
+
 
             waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 120, 1200, 15, 240,
                 M.m((AP_MConfig I) => I.waveDuration),
                 "Wave duration",
                 (AP_MConfig I, float f) => I.waveDuration = f,
                 new ToolTip("Duration of waves in seconds (Survive mode). In Kill Quota mode the duration adds one scheduled enemy per seconds-per-enemy (based on team cost) on top of the 5 base enemies.")));
-
-            //waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 0, 60, 1, 15,
-            //    M.m((AP_MConfig I) => I.spawnDelay),
-            //    "Delay between spawns",
-            //    (AP_MConfig I, float f) => I.spawnDelay = f,
-            //    new ToolTip("Delay between spawns during waves.")));
 
             waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 1, 10, 1, 5,
                 M.m((AP_MConfig I) => I.difficultyLevel),
@@ -472,6 +393,14 @@ namespace AdventurePatch
                 "Bonus starting Material",
                 (AP_MConfig I, float f) => I.bonusStartingMaterial = (int)f,
                 new ToolTip("If you want to start with more material in Wavemode. Difficulty is unaffected.")));
+
+
+            waveModeSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
+                "Spawn dangerous enemies twice as far away",
+                "On: nukes, rammers, fast fliers and spacecraft are included in wave enemy selection normally (no early-game exclusion, effective-cost inflation or chance penalties), but spawn at twice the normal distance. " +
+                "Off: the old selection nerfs apply instead.",
+                (AP_MConfig I, bool b) => I.spawnDangerousEnemiesFar = b,
+                (AP_MConfig I) => I.spawnDangerousEnemiesFar));
 
             waveModeSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus, "Repair All Allied Craft", new ToolTip("This button will repair all allied vehicles."), (AP_MConfig ) => requestRepair()));
 
@@ -495,12 +424,6 @@ namespace AdventurePatch
                 _focus,
                 M.m((AP_MConfig I) => _isRebinding ? $"Press any key for {_rebindingAction}..." : "")
             ));
-
-            //var waveModeCustomSpawns = waveModeSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-            //    "Custom Progression",
-            //    "Similar to tower defense games. Enemies keep increasing incrementally.",
-            //    (AP_MConfig I, bool b) => I.customRounds = b,
-            //    (AP_MConfig I) => I.customRounds));
 
             // Resource Zone Settings 
             ScreenSegmentTable resourceZoneSettings = CreateTableSegment(3, 2);
@@ -530,25 +453,6 @@ namespace AdventurePatch
                 (AP_MConfig I, float f) => I.BonusMaterialPerDifficultyLevel = f,
                 new ToolTip("Extra reserve material in resource zones added for each difficulty level.")));
             resSlider2.SetConditionalDisplayFunction(() => _focus.ResourceZoneDiffScaling);
-
-            //ScreenSegmentTable customEncounters = CreateTableSegment(3, 2);
-            //customEncounters.SqueezeTable = false;
-            //customEncounters.NameWhereApplicable = "Custom Encounter Settings";
-            //customEncounters.SpaceBelow = 40f;
-            //customEncounters.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-            //customEncounters.SetConditionalDisplay(() => !Net.IsClient && _focus.EnableCustomEncounters && !_focus.waveMode);
-
-            //customEncounters.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 0, 100, 5, 20,
-            //    M.m((AP_MConfig I) => I.CustomEncounterSpawnChance),
-            //    "Custom Encounter Chance",
-            //    (AP_MConfig I, float f) => I.CustomEncounterSpawnChance = (uint)f,
-            //    new ToolTip("% Chance to select a custom encounter when spawning enemies.")));
-
-            //var spawnDelaySlider = customEncounters.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 1, 10, 0.1f, 2f,
-            //    M.m((AP_MConfig I) => I.SpawnDelay),
-            //    "Delay between spawns(s)",
-            //    (AP_MConfig I, float f) => I.SpawnDelay = (int)f,
-            //    new ToolTip("Delay between encounter enemy spawns in seconds.")));
 
             // Challenge Mode Select 
             ScreenSegmentTable challengeSelection = CreateTableSegment(3, 2);
@@ -794,6 +698,14 @@ namespace AdventurePatch
                 (AP_MConfig I, float f) => I.SpawnDifficulty = (int)f,
                 new ToolTip("Spawned enemies will spawn according to this difficulty instead.")));
             difficultySlider.SetConditionalDisplayFunction(() => _focus.OverrideSpawnDifficulty && !_focus.MaterialScaling && !_focus.waveMode);
+
+
+            sandBoxSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
+                "Spawn dangerous enemies twice as far away",
+                "On: nukes, rammers, fast fliers and spacecraft are included in wave enemy selection normally (no early-game exclusion, effective-cost inflation or chance penalties), but spawn at twice the normal distance. " +
+                "Off: the old selection nerfs apply instead.",
+                (AP_MConfig I, bool b) => I.spawnDangerousEnemiesFar = b,
+                (AP_MConfig I) => I.spawnDangerousEnemiesFar));
 
             AdvLogger.LogInfo("Adventurepatch options screen built successfully");
         }

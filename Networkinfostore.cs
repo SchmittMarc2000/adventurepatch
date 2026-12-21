@@ -53,7 +53,5 @@ namespace AdventurePatch
                 AP_SyncRpc.SendNotificationToVanillaClientsOnly(message);
             }
         }
-
-        public static bool IsMultiplayer => Net.IsConnected;
     }
 }
