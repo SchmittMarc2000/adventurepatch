@@ -193,6 +193,19 @@ namespace AdventurePatch
         public static int EnemiesRemaining => _instance != null ? enemiesToSpawn - enemiesKilled : 0;
         public static float WaveTimeRemaining => _instance != null && isWaveActive ?
             waveDuration - (Time.time - waveStartTime) : 0f;
+        /// <summary>Time left until the spawn timer allows the next spawn, or -1 when no spawn is pending.</summary>
+        public static float NextSpawnCountdown
+        {
+            get
+            {
+                if (!IsWaveActive) return -1f;
+                if (AllWaveEnemiesSpawned) return -1f;
+                return Mathf.Max(0f, spawnDelay - (Time.time - lastEnemySpawn));
+            }
+        }
+        public static bool AllWaveEnemiesSpawned => IsWaveActive && killQuotaMode
+            && (enemiesSpawnedThisWave >= enemiesToSpawn || (plannedSpawnList != null && plannedSpawnList.Count == 0));
+        public static bool SpawnBlockedByEnemyCap => IsWaveActive && AdventurePatchUtils.GetEnemyCount() >= maxConcurrentEnemies;
         public static float lastEnemySpawn;
         
         public static SpawnWaveMode Instance
@@ -636,8 +649,8 @@ namespace AdventurePatch
                 lowRangeMin = 0.1f;
                 highRangeMin = 0.07f;
                 rangeWidth = 0.28f;
-                baseDelay = 5;
-                bonusTimePerEnemy = 5;
+                baseDelay = 8;
+                bonusTimePerEnemy = 6;
                 maxConcurrentEnemies = 15;
             } 
             else if (waveType == WaveType.LargeEnemies)

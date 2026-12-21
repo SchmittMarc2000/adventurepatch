@@ -315,7 +315,7 @@ namespace AdventurePatch
 
             QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
                 "Adjust Losecondition",
-                "You will only lose if all allied craft are downed, not just the main craft.",
+                "On: when the current main vehicle is gone, the most expensive surviving allied vehicle becomes the new main vehicle (and the vanilla destruction fail condition follows it), so you only lose when all allied vehicles are gone. Off: the vanilla lose condition applies unchanged.",
                 (AP_MConfig I, bool b) => I.AdjustWincon = b,
                 (AP_MConfig I) => I.AdjustWincon));
 

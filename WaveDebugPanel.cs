@@ -36,9 +36,35 @@ namespace AdventurePatch
                 string ranges = string.IsNullOrEmpty(SpawnWaveMode.DebugRangesText)
                     ? "ranges not calculated yet"
                     : SpawnWaveMode.DebugRangesText;
+                string nextSpawn;
+                if (!SpawnWaveMode.IsWaveActive)
+                {
+                    nextSpawn = "next spawn: - (wave inactive)";
+                }
+                else if (SpawnWaveMode.AllWaveEnemiesSpawned)
+                {
+                    nextSpawn = "next spawn: - (all spawned)";
+                }
+                else
+                {
+                    float countdown = SpawnWaveMode.NextSpawnCountdown;
+                    if (countdown > 0.05f)
+                    {
+                        nextSpawn = $"next spawn: {countdown:F1}s";
+                    }
+                    else if (SpawnWaveMode.SpawnBlockedByEnemyCap)
+                    {
+                        nextSpawn = "next spawn: ready (enemy cap reached)";
+                    }
+                    else
+                    {
+                        nextSpawn = "next spawn: ready";
+                    }
+                }
                 string[] lines =
                 {
                     $"wave type: {SpawnWaveMode.WaveTypeName}   wave: {SpawnWaveMode.CurrentWave}",
+                    nextSpawn,
                     $"player craft cost: {SpawnWaveMode.PlayerCraftCost:F0}   effective: {SpawnWaveMode.EffectivePlayerCraftCost:F0}",
                     ranges,
                     $"last spawned enemy cost: {SpawnWaveMode.LastSpawnedEnemyCost:F0}",
