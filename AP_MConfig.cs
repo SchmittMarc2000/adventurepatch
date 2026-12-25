@@ -34,6 +34,8 @@ namespace AdventurePatch
             public bool EnableCustomEncounters { get; set; } = false;
             public uint CustomEncounterSpawnChance { get; set; } = 20;
             public bool IgnoreHeartstone { get; set; } = true;
+            // Toggles the Enemy Misc. Settings overrides (max volume, max count, enemy drop percentage).
+            public bool enemyMiscSettingsEnabled { get; set; } = true;
             public bool AllowFreeze { get; set; } = true;
             public bool PreventDamage { get; set; } = true;
             public bool AllowEnemySpawnUI { get; set; } = false;
@@ -48,9 +50,23 @@ namespace AdventurePatch
 
             public bool challengeMode { get; set; } = false;
             public float waveDuration { get; set; } = 360f;
+            // Narrows the wave enemy cost range width by this amount (0..0.15).
+            public float waveRangeWidthReduction { get; set; } = 0.04f;
+            // Selected wave difficulty preset ("easy", "medium", "hard", "impossible", or "custom" after slider edits).
+            public string waveDifficultyPreset { get; set; } = "medium";
             // false = Survive X seconds (hack and slay), true = kill quota mode (wave ends when all spawned enemies are destroyed)
             public bool waveKillQuota { get; set; } = false;
-            public int difficultyLevel { get; set; } = 0;
+            // Beat each wave to raise the difficulty level by waveDifficultyIncreasePerWave.
+            public bool waveEscalationMode { get; set; } = false;
+            // Difficulty added after each beaten escalation wave (1-15).
+            public int waveDifficultyIncreasePerWave { get; set; } = 5;
+            // Base number of enemies scheduled per Kill Quota or Escalating Difficulty wave.
+            public int waveEnemyQuota { get; set; } = 10;
+            // TESTING: percentage reduction applied to the effective player team cost in Kill Quota mode.
+            public float killQuotaCostReduction { get; set; } = 6f;
+            // Percentage of a killed enemy's material cost that becomes repair salvage during waves (survive and Kill Quota).
+            public float killQuotaKillRepairPercent { get; set; } = 10f;
+            public int difficultyLevel { get; set; } = 5;
             public bool autoIncreaseDifficulty { get; set; } = true;
             public float autoIncreaseTime { get; set; } = 30f;
             public int autoIncreaseAmount { get; set; } = 5;
@@ -63,6 +79,10 @@ namespace AdventurePatch
             public bool disableTeleportLimits { get; set; } = false;
 
             public int bonusStartingMaterial { get; set; } = 0;
+            // Blueprint path used as the starting craft for new adventures ("" = adventure raft).
+            public string waveStartingCraft { get; set; } = "";
+            // Warp plane difficulty new adventures start at (vanilla is 1).
+            public float adventureStartingDifficulty { get; set; } = 1f;
             public KeyCode StartWaveKey { get; set; } = KeyCode.Return;
             public KeyCode StopWaveKey { get; set; } = (KeyCode)289;
 
@@ -101,6 +121,7 @@ namespace AdventurePatch
         public bool EnableCustomEncounters { get => Internal.EnableCustomEncounters; set => Internal.EnableCustomEncounters = value; }
         public uint CustomEncounterSpawnChance { get => Internal.CustomEncounterSpawnChance; set => Internal.CustomEncounterSpawnChance = value; }
         public bool IgnoreHeartstone { get => Internal.IgnoreHeartstone; set => Internal.IgnoreHeartstone = value; }
+        public bool enemyMiscSettingsEnabled { get => Internal.enemyMiscSettingsEnabled; set => Internal.enemyMiscSettingsEnabled = value; }
         public bool AllowFreeze { get => Internal.AllowFreeze; set => Internal.AllowFreeze = value; }
         public bool PreventDamage { get => Internal.PreventDamage; set => Internal.PreventDamage = value; }
         public bool AllowEnemySpawnUI { get => Internal.AllowEnemySpawnUI; set => Internal.AllowEnemySpawnUI = value; }
@@ -117,10 +138,19 @@ namespace AdventurePatch
         public bool waveMode { get => Internal.waveMode; set => Internal.waveMode = value; }
         public bool challengeMode { get => Internal.challengeMode; set => Internal.challengeMode = value; }
         public float waveDuration { get => Internal.waveDuration; set => Internal.waveDuration = value; }
+        public float waveRangeWidthReduction { get => Internal.waveRangeWidthReduction; set => Internal.waveRangeWidthReduction = value; }
+        public string waveDifficultyPreset { get => Internal.waveDifficultyPreset; set => Internal.waveDifficultyPreset = value; }
         public bool waveKillQuota { get => Internal.waveKillQuota; set => Internal.waveKillQuota = value; }
+        public bool waveEscalationMode { get => Internal.waveEscalationMode; set => Internal.waveEscalationMode = value; }
+        public int waveDifficultyIncreasePerWave { get => Internal.waveDifficultyIncreasePerWave; set => Internal.waveDifficultyIncreasePerWave = value; }
+        public int waveEnemyQuota { get => Internal.waveEnemyQuota; set => Internal.waveEnemyQuota = value; }
+        public float killQuotaCostReduction { get => Internal.killQuotaCostReduction; set => Internal.killQuotaCostReduction = value; }
+        public float killQuotaKillRepairPercent { get => Internal.killQuotaKillRepairPercent; set => Internal.killQuotaKillRepairPercent = value; }
         public int difficultyLevel { get => Internal.difficultyLevel; set => Internal.difficultyLevel = value; }
 
         public int bonusStartingMaterial { get => Internal.bonusStartingMaterial; set => Internal.bonusStartingMaterial = value; }
+        public string waveStartingCraft { get => Internal.waveStartingCraft; set => Internal.waveStartingCraft = value; }
+        public float adventureStartingDifficulty { get => Internal.adventureStartingDifficulty; set => Internal.adventureStartingDifficulty = value; }
         public bool autoIncreaseDifficulty { get => Internal.autoIncreaseDifficulty; set => Internal.autoIncreaseDifficulty = value; }
 
         public float autoIncreaseTime { get => Internal.autoIncreaseTime; set => Internal.autoIncreaseTime = value; }

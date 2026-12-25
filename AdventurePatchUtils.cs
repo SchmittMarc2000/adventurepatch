@@ -181,6 +181,109 @@ namespace AdventurePatch
         {
             return (int)CalculatePlayerTeamCost(out _, out _);
         }
+
+        public enum PlayerCraftCategory
+        {
+            Ship,
+            Flying,
+            Submarine
+        }
+
+        public struct EnemyTypePreference
+        {
+            public float Ship;
+            public float Flying;
+            public float Submarine;
+        }
+
+        private const float PlayerSubmarineAltitude = -25f;
+        private const float PlayerFlyingAltitude = 25f;
+
+        /// <summary>Classifies a player craft by its center altitude above mean sea level.</summary>
+        public static PlayerCraftCategory ClassifyPlayerCraft(MainConstruct construct)
+        {
+            float altitude = construct != null ? construct.AltitudeOfComAboveMeanSeaLevel : 0f;
+            if (altitude < PlayerSubmarineAltitude) return PlayerCraftCategory.Submarine;
+            if (altitude > PlayerFlyingAltitude) return PlayerCraftCategory.Flying;
+            return PlayerCraftCategory.Ship;
+        }
+
+        public static bool IsFlyingEnemyType(enumBlueprintType type)
+        {
+            return type == enumBlueprintType.Plane
+                || type == enumBlueprintType.Ballooncraft
+                || type == enumBlueprintType.Thrustercraft
+                || type == enumBlueprintType.Helicopters
+                || type == enumBlueprintType.DroneOrTarget;
+        }
+
+        /// <summary>Returns the alive material cost of allied craft by altitude category.</summary>
+        public static void GetPlayerTypeCosts(out float shipCost, out float flyingCost, out float submarineCost)
+        {
+            shipCost = 0f;
+            flyingCost = 0f;
+            submarineCost = 0f;
+            for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
+            {
+                MainConstruct construct = StaticConstructablesManager.Constructables[i];
+                if (construct == null) continue;
+                var force = construct.GetForce();
+                if (force == null || force.Source == null || force.FactionId != GAME_STATE.MyTeam) continue;
+                float cost = force.Source.GetResourceCost(ValueQueryType.AliveSub).Material;
+                if (cost <= 0f) continue;
+                switch (ClassifyPlayerCraft(construct))
+                {
+                    case PlayerCraftCategory.Submarine:
+                        submarineCost += cost;
+                        break;
+                    case PlayerCraftCategory.Flying:
+                        flyingCost += cost;
+                        break;
+                    default:
+                        shipCost += cost;
+                        break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Multipliers applied to enemy blueprint types based on the cost-weighted composition of
+        /// allied craft. Pure boat players face mostly boats with some fliers/subs; pure fliers face
+        /// boats and fliers with no subs; pure submarines face mostly boats with some subs. Mixed
+        /// fleets interpolate between those vectors by cost. Spacecraft and unclassified types are exempt.
+        /// </summary>
+        public static EnemyTypePreference GetEnemyTypePreference()
+        {
+            GetPlayerTypeCosts(out float shipCost, out float flyingCost, out float submarineCost);
+            float total = shipCost + flyingCost + submarineCost;
+            if (total <= 0f)
+            {
+                return new EnemyTypePreference { Ship = 1f, Flying = 1f, Submarine = 1f };
+            }
+            float shipShare = shipCost / total;
+            float flyingShare = flyingCost / total;
+            float submarineShare = submarineCost / total;
+            return new EnemyTypePreference
+            {
+                Ship = 1f,
+                Flying = shipShare * 0.30f + flyingShare * 0.70f,
+                Submarine = shipShare * 0.25f + submarineShare * 0.35f
+            };
+        }
+
+        public static float GetEnemyTypePreferenceMultiplier(enumBlueprintType type, EnemyTypePreference preference)
+        {
+            if (type == enumBlueprintType.Spacecraft) return 1f;
+            if (IsFlyingEnemyType(type)) return preference.Flying;
+            if (type == enumBlueprintType.Submarine) return preference.Submarine;
+            if (type == enumBlueprintType.Ship || type == enumBlueprintType.Tanks) return preference.Ship;
+            return 1f; // structures/other types are not restricted
+        }
+
+        public static float GetEnemyTypePreferenceMultiplier(enumBlueprintType type)
+        {
+            return GetEnemyTypePreferenceMultiplier(type, GetEnemyTypePreference());
+        }
         public static int CalculateDifficulty(double materialCost)
         {
             // Base formula which is precise in mid ranges
@@ -249,6 +352,7 @@ namespace AdventurePatch
             public float ActualCost;
             public float EffectiveCost;
             public float ChancePenalty;
+            public float TypePreference = 1f;
             public int Segment;
         }
 
@@ -260,7 +364,7 @@ namespace AdventurePatch
             public int Segment;
         }
 
-        private const int WaveSegmentCount = 8;
+        public const int WaveSegmentCount = 8;
         // First-order Markov transition matrix over the 8 cost segments: SegmentTransition[prev, next].
         // Symmetric and doubly stochastic (uniform stationary distribution -> every segment is equally
         // likely over time), with affinity to segments on the opposite side of the range:
@@ -319,6 +423,7 @@ namespace AdventurePatch
             var config = ProfileManager.Instance?.GetModule<AP_MConfig>();
             bool dangerousEnemiesFar = config != null && config.spawnDangerousEnemiesFar;
             float segmentWidth = (max - min) / WaveSegmentCount;
+            EnemyTypePreference typePreference = GetEnemyTypePreference();
             IEnumerable<WorldSpecificationFactionDesign> fullEnemyList = (from t in FactionSpecifications.i.Factions
                                                                           where t.InstanceOfFaction.eController == FactionController.AI_General
                                                                           select t).SelectMany((FactionSpecificationFaction t) => t.Designs.Designs);
@@ -366,6 +471,7 @@ namespace AdventurePatch
                     ActualCost = actualCost,
                     EffectiveCost = enemyspawncost,
                     ChancePenalty = chancePenalty,
+                    TypePreference = GetEnemyTypePreferenceMultiplier(design.BlueprintType, typePreference),
                     Segment = segment
                 });
             }
@@ -391,11 +497,8 @@ namespace AdventurePatch
                 {
                     chanceFactor *= 0.1f;
                 }
-                if (SpawnWaveMode.detectedSubmarine && candidate.Design.BlueprintType == enumBlueprintType.Submarine)
-                {
-                    chanceFactor *= 10f;
-                }
             }
+            chanceFactor *= candidate.TypePreference;
             // Markov transition weight from the previously picked segment to this candidate's segment.
             float transitionWeight = previousSegment >= 0
                 ? SegmentTransition[previousSegment, candidate.Segment]
@@ -428,7 +531,7 @@ namespace AdventurePatch
             }
             if (total <= 0)
             {
-                return candidates[0];
+                return null;
             }
             double roll = UnityEngine.Random.value * total;
             double cumulative = 0.0;
@@ -500,7 +603,178 @@ namespace AdventurePatch
             {
                 WavePlanEntry entry = plan[i];
                 string designName = entry.Design != null && !string.IsNullOrEmpty(entry.Design.Name) ? entry.Design.Name : "?";
-                AdvLogger.LogInfo($"[AdventurePatch UTILS] {i + 1}. bucket {entry.Segment + 1} {designName}");
+                AdvLogger.LogInfo($"[AdventurePatch UTILS] {i + 1}. cost {entry.Cost:F0} bucket {entry.Segment + 1} {designName}");
+            }
+            return plan;
+        }
+
+        private static List<WaveCandidate> BuildEscalationCandidates(float minDifficulty, float maxDifficulty)
+        {
+            List<WaveCandidate> candidates = new List<WaveCandidate>();
+            EnemyTypePreference typePreference = GetEnemyTypePreference();
+            var config = ProfileManager.Instance?.GetModule<AP_MConfig>();
+            bool dangerousEnemiesFar = config != null && config.spawnDangerousEnemiesFar;
+            IEnumerable<WorldSpecificationFactionDesign> fullEnemyList = (from t in FactionSpecifications.i.Factions
+                                                                          where t.InstanceOfFaction.eController == FactionController.AI_General
+                                                                          select t).SelectMany((FactionSpecificationFaction t) => t.Designs.Designs);
+            foreach (WorldSpecificationFactionDesign design in fullEnemyList)
+            {
+                if (design == null) continue;
+                if (!design.IsTypeIncludedInAdventure(AdventureModeProgression.AdventuringType)) continue;
+                float actualCost = (float)design.GetBlueprintFile().MaterialCost;
+                if (design.AdventureModeDifficultyMean < minDifficulty || design.AdventureModeDifficultyMean > maxDifficulty) continue;
+                float chancePenalty = 1f;
+                if (!dangerousEnemiesFar)
+                {
+                    if (actualCost < 50000 && design.CSI.TopSpeed > 120) continue;
+                    if (actualCost < 100000 && (design.CSI.MeleePower > 4 || (design.CSI.TotalFirepower < 1 && actualCost > 5000)))
+                    {
+                        if (Array.IndexOf(WaveSpawnPenaltyExceptions, design.Name) < 0)
+                        {
+                            if (actualCost < 25000) continue;
+                            chancePenalty *= actualCost < 35000 ? 0.5f : 0.25f;
+                        }
+                    }
+                    if (design.BlueprintType == enumBlueprintType.Spacecraft)
+                    {
+                        chancePenalty *= 0.5f;
+                    }
+                }
+                candidates.Add(new WaveCandidate
+                {
+                    Design = design,
+                    ActualCost = actualCost,
+                    EffectiveCost = actualCost,
+                    ChancePenalty = chancePenalty,
+                    TypePreference = GetEnemyTypePreferenceMultiplier(design.BlueprintType, typePreference),
+                    Segment = 0
+                });
+            }
+            return candidates;
+        }
+
+        private static WaveCandidate PickEscalationWeighted(List<WaveCandidate> candidates)
+        {
+            if (candidates.Count == 0) return null;
+            double total = 0.0;
+            double[] weights = new double[candidates.Count];
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                WaveCandidate candidate = candidates[i];
+                double w = 0.13f * candidate.Design.AdventureModeChance * candidate.ChancePenalty * candidate.TypePreference;
+                if (SpawnWaveMode.encounteredEnemies.Contains(candidate.Design.Name)) w *= 0.1f;
+                if (double.IsNaN(w) || double.IsInfinity(w) || w < 0) w = 0;
+                weights[i] = w;
+                total += w;
+            }
+            if (total <= 0) return null;
+            double roll = UnityEngine.Random.value * total;
+            double cumulative = 0.0;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                cumulative += weights[i];
+                if (roll < cumulative) return candidates[i];
+            }
+            return candidates[candidates.Count - 1];
+        }
+
+        /// <summary>
+        /// Builds a wave plan for the Gradually Increasing Difficulty mode: enemies are selected by
+        /// adventure difficulty mean (target +/- min(20%, 5)); selection itself has no cost cap (the
+        /// 1.5x player-cost cap is applied to the total cost of living enemies during spawning).
+        /// When the current band would have to re-select an enemy already picked in this plan, the band
+        /// is extended downward first (down to target - 5), then upward if needed (up to target + 5).
+        /// </summary>
+        public static List<WavePlanEntry> BuildEscalationSpawnPlan(float targetDifficulty, int maxCount, out int candidateCount)
+        {
+            float tolerance = Mathf.Min(Mathf.Abs(targetDifficulty) * 0.2f, 5f);
+            float lowerBound = targetDifficulty - tolerance;
+            float upperBound = targetDifficulty + tolerance;
+            float minDifficulty = targetDifficulty - 5f;
+            float maxDifficulty = targetDifficulty + 5f;
+            List<WaveCandidate> candidates = BuildEscalationCandidates(lowerBound, upperBound);
+            candidateCount = candidates.Count;
+            List<WavePlanEntry> plan = new List<WavePlanEntry>();
+            if (maxCount <= 0) return plan;
+
+            HashSet<WorldSpecificationFactionDesign> pickedDesigns = new HashSet<WorldSpecificationFactionDesign>();
+            for (int i = 0; i < maxCount; i++)
+            {
+                List<WaveCandidate> available = candidates
+                    .Where(c => c.Design != null && !pickedDesigns.Contains(c.Design))
+                    .ToList();
+
+                if (available.Count == 0)
+                {
+                    bool expanded = false;
+                    // Prefer expanding the band downward first: target - 5 at most.
+                    while (lowerBound > minDifficulty + 0.0001f)
+                    {
+                        lowerBound = Mathf.Max(minDifficulty, lowerBound - 1f);
+                        candidates = BuildEscalationCandidates(lowerBound, upperBound);
+                        candidateCount = Mathf.Max(candidateCount, candidates.Count);
+                        available = candidates.Where(c => c.Design != null && !pickedDesigns.Contains(c.Design)).ToList();
+                        if (available.Count > 0)
+                        {
+                            expanded = true;
+                            break;
+                        }
+                    }
+                    // Once downward expansion is exhausted, expand upward up to target + 5.
+                    if (available.Count == 0)
+                    {
+                        while (upperBound < maxDifficulty - 0.0001f)
+                        {
+                            upperBound = Mathf.Min(maxDifficulty, upperBound + 1f);
+                            candidates = BuildEscalationCandidates(lowerBound, upperBound);
+                            candidateCount = Mathf.Max(candidateCount, candidates.Count);
+                            available = candidates.Where(c => c.Design != null && !pickedDesigns.Contains(c.Design)).ToList();
+                            if (available.Count > 0)
+                            {
+                                expanded = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (expanded)
+                    {
+                        AdvLogger.LogInfo($"[AdventurePatch UTILS] Escalation band expanded to [{lowerBound:F1}..{upperBound:F1}] around difficulty {targetDifficulty:F0} to avoid re-picking enemies (candidates now {candidates.Count}).");
+                    }
+                    if (available.Count == 0)
+                    {
+                        // The whole +/-5 band is exhausted: repeats are unavoidable. Refill but avoid
+                        // picking the same enemy twice in a row while another option exists.
+                        available = new List<WaveCandidate>(candidates);
+                        if (available.Count > 1 && plan.Count > 0)
+                        {
+                            string lastName = plan[plan.Count - 1].Design?.Name;
+                            List<WaveCandidate> filtered = available.Where(c => c.Design == null || c.Design.Name != lastName).ToList();
+                            if (filtered.Count > 0) available = filtered;
+                        }
+                        if (available.Count == 0) break;
+                    }
+                }
+
+                WaveCandidate pick = PickEscalationWeighted(available);
+                if (pick == null) break;
+                plan.Add(new WavePlanEntry { Design = pick.Design, Cost = pick.ActualCost, Segment = 0 });
+                if (pick.Design != null)
+                {
+                    pickedDesigns.Add(pick.Design);
+                    if (!string.IsNullOrEmpty(pick.Design.Name))
+                    {
+                        SpawnWaveMode.encounteredEnemies.Add(pick.Design.Name);
+                    }
+                }
+            }
+            AdvLogger.LogInfo($"[AdventurePatch UTILS] Escalation plan: {plan.Count} enemies from {candidateCount} candidates at difficulty {targetDifficulty:F0} (leeway +-{tolerance:F1}, band [{lowerBound:F1}..{upperBound:F1}]).");
+            AdvLogger.LogInfo("[AdventurePatch UTILS] Assembling escalation spawn queue:");
+            for (int i = 0; i < plan.Count; i++)
+            {
+                WavePlanEntry entry = plan[i];
+                string designName = entry.Design != null && !string.IsNullOrEmpty(entry.Design.Name) ? entry.Design.Name : "?";
+                float mean = entry.Design != null ? entry.Design.AdventureModeDifficultyMean : 0f;
+                AdvLogger.LogInfo($"[AdventurePatch UTILS] {i + 1}. cost {entry.Cost:F0} difficulty {mean:F1} {designName}");
             }
             return plan;
         }
@@ -552,6 +826,7 @@ namespace AdventurePatch
                 }
             }
             var config = ProfileManager.Instance.GetModule<AP_MConfig>();
+            if (!config.enemyMiscSettingsEnabled) return true;
             return enemycount < config.MaxEnemyCount && enemyvolume < config.MaxEnemyVolume;
         }
 
@@ -563,12 +838,6 @@ namespace AdventurePatch
         {
             if (!CanSpawnWithinLimits()) return false;
             var config = ProfileManager.Instance.GetModule<AP_MConfig>();
-            if (config.waveMode && SpawnWaveMode.detectedSubmarine)
-            {
-                min *= 1.3f;
-                max *= 1.3f;
-                AdvLogger.LogInfo("[AdventurePatch UTILS] increased min/max cost by 30% because the player uses submarines ");
-            }
             List<WaveCandidate> candidates = BuildWaveCandidates(min, max);
             if (candidates.Count == 0)
             {

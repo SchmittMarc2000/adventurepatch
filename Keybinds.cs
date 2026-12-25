@@ -22,7 +22,7 @@ namespace AdventurePatch
         public static void StopWaveFromKey()
         {
             AdvLogger.LogInfo("AdventurePatch Stop Wave key pressed!");
-            SpawnWaveMode.StopWaveMode();
+            SpawnWaveMode.RequestStopWaveMode();
         }
     }
     public static class CustomBindingManager

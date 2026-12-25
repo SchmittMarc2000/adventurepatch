@@ -47,6 +47,7 @@ namespace AdventurePatch
         public bool EnableCustomEncounters { get; set; } = false;
         public uint CustomEncounterSpawnChance { get; set; } = 20;
         public bool IgnoreHeartstone { get; set; } = true;
+        public bool enemyMiscSettingsEnabled { get; set; } = true;
         public bool AllowFreeze { get; set; } = true;
         public bool PreventDamage { get; set; } = true;
         public bool AllowEnemySpawnUI { get; set; } = false;
@@ -62,14 +63,23 @@ namespace AdventurePatch
         public bool waveMode { get; set; } = false;
         public bool challengeMode { get; set; } = false;
         public float waveDuration { get; set; } = 360f;
+        public float waveRangeWidthReduction { get; set; } = 0.04f;
+        public string waveDifficultyPreset { get; set; } = "medium";
         public bool waveKillQuota { get; set; } = false;
-        public int difficultyLevel { get; set; } = 0;
+        public bool waveEscalationMode { get; set; } = false;
+        public int waveDifficultyIncreasePerWave { get; set; } = 5;
+        public int waveEnemyQuota { get; set; } = 10;
+        public float killQuotaCostReduction { get; set; } = 6f;
+        public float killQuotaKillRepairPercent { get; set; } = 10f;
+        public int difficultyLevel { get; set; } = 5;
         public bool autoIncreaseDifficulty { get; set; } = false;
         public float autoIncreaseTime { get; set; } = 30f;
         public int autoIncreaseAmount { get; set; } = 5;
         public bool childLock { get; set; } = true;
         public bool disableTeleportLimits { get; set; } = false;
         public int bonusStartingMaterial { get; set; } = 0;
+        public string waveStartingCraft { get; set; } = "";
+        public float adventureStartingDifficulty { get; set; } = 1f;
         public bool spawnDangerousEnemiesFar { get; set; } = true;
         public bool showDebugPanel { get; set; } = false;
 

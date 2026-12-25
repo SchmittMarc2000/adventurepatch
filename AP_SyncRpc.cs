@@ -87,10 +87,58 @@ namespace AdventurePatch
         }
 
         [NetworkMethod]
-        public void AP_Client_ReceiveWaveProgress(bool active, int percentComplete, int waveNumber, MessageInfo info)
+        public void AP_Client_ReceiveWaveProgress(bool active, int percentComplete, int waveNumber, string detail, MessageInfo info)
         {
-            AP_SyncRpc.ApplyWaveProgressFromHost(active, percentComplete, waveNumber);
+            AP_SyncRpc.ApplyWaveProgressFromHost(active, percentComplete, waveNumber, detail);
         }
+
+        [NetworkMethod]
+        public void AP_Client_ReceivePreDefeat(bool active, float difficulty, bool isEscalation, string note, MessageInfo info)
+        {
+            AP_SyncRpc.ApplyPreDefeatFromHost(active, difficulty, isEscalation, note);
+        }
+
+        [NetworkMethod]
+        public void AP_Server_RequestActivation(string action, MessageInfo info)
+        {
+            AP_SyncRpc.HandleClientActivationRequest(action, info);
+        }
+
+        [NetworkMethod]
+        public void AP_Server_RequestLoadCraft(string blueprintPath, MessageInfo info)
+        {
+            AP_SyncRpc.HandleClientLoadCraftRequest(blueprintPath, info);
+        }
+
+        [NetworkMethod]
+        public void AP_Client_ApplyActivation(string action, string payloadJson, MessageInfo info)
+        {
+            AP_SyncRpc.ApplyActivationFromHost(action, payloadJson, info);
+        }
+    }
+
+    /// <summary>Action identifiers used by the activation-button sync channel.</summary>
+    public static class AP_Activation
+    {
+        public const string WaveStart = "wave_start";
+        public const string WaveStop = "wave_stop";
+        public const string WaveRepair = "wave_repair";
+        public const string PreDefeatTryAgain = "predefeat_try_again";
+        public const string PreDefeatAbandon = "predefeat_abandon";
+        public const string FreeRepairAll = "free_repair_all";
+        public const string DestroyAllEnemies = "destroy_all_enemies";
+        public const string SpawnEnemy = "spawn_enemy";
+        public const string SpawnResourceZone = "spawn_resource_zone";
+        public const string PortalBlue = "portal_blue";
+        public const string PortalGreen = "portal_green";
+        public const string PortalRed = "portal_red";
+    }
+
+    /// <summary>Optional payload for activation actions that need to tell clients which constructs changed.</summary>
+    public class AP_ActivationPayload
+    {
+        public List<uint> Repaired { get; set; } = new List<uint>();
+        public List<uint> Reloaded { get; set; } = new List<uint>();
     }
 
     /// <summary>One entry of the multiplayer status roster, broadcast by the host to modded players.</summary>
@@ -510,6 +558,241 @@ namespace AdventurePatch
             }
         }
 
+        // ---- Activation buttons ----
+        // Any button/key that changes shared game state goes through TriggerActivation:
+        //  - host/single-player executes the action locally and broadcasts it to modded clients,
+        //  - a client asks the host to run it, and the host broadcasts the result to all clients
+        //    (including the requester).
+        // Actions whose effects are already replicated by the game (portals, resource zones, enemy
+        // spawns/destruction) still send the activation for bookkeeping, while repair actions carry
+        // the affected construct ids so every copy is repaired/reloaded identically.
+
+        /// <summary>Entry point for all activation buttons and keybinds.</summary>
+        public static void TriggerActivation(string action)
+        {
+            if (string.IsNullOrEmpty(action)) return;
+            if (Net.IsClient)
+            {
+                SendActivationRequestToHost(action);
+                return;
+            }
+            ExecuteHostActivation(action);
+        }
+
+        private static void SendActivationRequestToHost(string action)
+        {
+            try
+            {
+                if (!Net.IsClient) return;
+                EnsureRegistered();
+                if (!IsRegistered) return;
+                _identity.RPCMimic(nameof(AP_RpcListener.AP_Server_RequestActivation), RPCMimicMode.Server, action);
+                AdvLogger.LogInfo($"[AdventurePatch] Requested activation '{action}' from host");
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch] Failed to request activation '{action}': {ex.Message}");
+            }
+        }
+
+        internal static void HandleClientActivationRequest(string action, MessageInfo info)
+        {
+            if (!Net.IsServer) return;
+            try
+            {
+                var sender = info?.Sender;
+                if (sender != null && !ModdedVersions.ContainsKey(sender.UniqueId))
+                {
+                    // The RPC was matched on our shared mod identity, so the sender definitely runs the mod.
+                    ModdedVersions[sender.UniqueId] = "";
+                    BroadcastRoster();
+                }
+                AdvLogger.LogInfo($"[AdventurePatch] Activation '{action}' requested by {sender?.DisplayName ?? "a player"}");
+                ExecuteHostActivation(action);
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch] Failed to handle activation request '{action}': {ex.Message}");
+            }
+        }
+
+        private static void ExecuteHostActivation(string action)
+        {
+            if (Net.IsClient) return;
+            AdvLogger.LogInfo($"[AdventurePatch] Host executing activation '{action}'");
+            string payloadJson = "";
+            try
+            {
+                switch (action)
+                {
+                    case AP_Activation.WaveRepair:
+                        // RunHostWaveRepair broadcasts its own WaveRepair payload with the repaired/reloaded ids.
+                        SpawnWaveMode.RunHostWaveRepair();
+                        return;
+                    case AP_Activation.WaveStop:
+                        SpawnWaveMode.StopWaveMode();
+                        break;
+                    case AP_Activation.WaveStart:
+                        SpawnWaveMode.StartWaveLocal();
+                        break;
+                    case AP_Activation.PreDefeatTryAgain:
+                        SpawnWaveMode.HostTryAgainFromPreDefeat();
+                        return;
+                    case AP_Activation.PreDefeatAbandon:
+                        SpawnWaveMode.HostAbandonPreDefeat();
+                        return;
+                    case AP_Activation.FreeRepairAll:
+                        payloadJson = SpawnWaveMode.RunFreeRepairAllPayload();
+                        if (payloadJson == null) return;
+                        break;
+                    case AP_Activation.DestroyAllEnemies:
+                        AP_Ui.DestroyAllEnemiesLocal();
+                        break;
+                    case AP_Activation.SpawnEnemy:
+                        AP_Ui.SpawnEnemyLocal();
+                        break;
+                    case AP_Activation.SpawnResourceZone:
+                        AP_Ui.spawnResourceZone();
+                        break;
+                    case AP_Activation.PortalBlue:
+                        AP_Ui.PerformAdventureWarp("alone");
+                        break;
+                    case AP_Activation.PortalGreen:
+                        AP_Ui.PerformAdventureWarp("easier");
+                        break;
+                    case AP_Activation.PortalRed:
+                        AP_Ui.PerformAdventureWarp("harder");
+                        break;
+                    default:
+                        AdvLogger.LogInfo($"[AdventurePatch] Unknown activation '{action}'");
+                        return;
+                }
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch] Failed to execute activation '{action}': {ex.Message}");
+                return;
+            }
+            BroadcastActivation(action, payloadJson);
+        }
+
+        /// <summary>Host: send an activation to every other player. Modded clients apply it; vanilla clients ignore it.</summary>
+        public static void BroadcastActivation(string action, string payloadJson)
+        {
+            try
+            {
+                if (!Net.IsServer || string.IsNullOrEmpty(action)) return;
+                EnsureRegistered();
+                if (!IsRegistered) return;
+                _identity.RPCMimic(nameof(AP_RpcListener.AP_Client_ApplyActivation), RPCMimicMode.Others, action, payloadJson ?? "");
+                AdvLogger.LogInfo($"[AdventurePatch] Sent activation '{action}' to other players");
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch] Failed to broadcast activation '{action}': {ex.Message}");
+            }
+        }
+
+        internal static void ApplyActivationFromHost(string action, string payloadJson, MessageInfo info)
+        {
+            if (Net.IsServer) return;
+            try
+            {
+                AP_ActivationPayload payload = null;
+                if (!string.IsNullOrEmpty(payloadJson))
+                {
+                    try
+                    {
+                        payload = JsonConvert.DeserializeObject<AP_ActivationPayload>(payloadJson);
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                switch (action)
+                {
+                    case AP_Activation.WaveRepair:
+                        if (payload != null)
+                        {
+                            SpawnWaveMode.RepairConstructsByIds(payload.Repaired);
+                            SpawnWaveMode.ReloadConstructsByIds(payload.Reloaded);
+                        }
+                        break;
+                    case AP_Activation.FreeRepairAll:
+                        if (payload != null)
+                        {
+                            SpawnWaveMode.RepairConstructsByIds(payload.Repaired);
+                        }
+                        break;
+                    case AP_Activation.WaveStop:
+                        SpawnWaveMode.ApplyStopWaveFromHost();
+                        break;
+                    case AP_Activation.WaveStart:
+                        // Clients do not run the wave simulation; host notifications and the progress bar sync it.
+                        break;
+                    case AP_Activation.PreDefeatTryAgain:
+                    case AP_Activation.PreDefeatAbandon:
+                        // The host clears the pre-defeat screen through AP_Client_ReceivePreDefeat.
+                        break;
+                    case AP_Activation.DestroyAllEnemies:
+                    case AP_Activation.SpawnEnemy:
+                    case AP_Activation.SpawnResourceZone:
+                    case AP_Activation.PortalBlue:
+                    case AP_Activation.PortalGreen:
+                    case AP_Activation.PortalRed:
+                        // Authoritative host actions; their effects arrive through the game's own replication.
+                        break;
+                    default:
+                        AdvLogger.LogInfo($"[AdventurePatch] Unknown activation from host: '{action}'");
+                        return;
+                }
+                AdvLogger.LogInfo($"[AdventurePatch] Applied activation '{action}' from host");
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch] Failed to apply activation '{action}' from host: {ex.Message}");
+            }
+        }
+
+        /// <summary>Client: ask the host to load and pay for a craft blueprint.</summary>
+        public static void RequestLoadCraftFromHost(string blueprintPath)
+        {
+            try
+            {
+                if (!Net.IsClient) return;
+                if (string.IsNullOrEmpty(blueprintPath)) return;
+                EnsureRegistered();
+                if (!IsRegistered) return;
+                _identity.RPCMimic(nameof(AP_RpcListener.AP_Server_RequestLoadCraft), RPCMimicMode.Server, blueprintPath);
+                AdvLogger.LogInfo($"[AdventurePatch] Requested host to load craft '{blueprintPath}'");
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch] Failed to request craft load from host: {ex.Message}");
+            }
+        }
+
+        internal static void HandleClientLoadCraftRequest(string blueprintPath, MessageInfo info)
+        {
+            if (!Net.IsServer) return;
+            try
+            {
+                var sender = info?.Sender;
+                if (sender != null && !ModdedVersions.ContainsKey(sender.UniqueId))
+                {
+                    ModdedVersions[sender.UniqueId] = "";
+                    BroadcastRoster();
+                }
+                AdvLogger.LogInfo($"[AdventurePatch] Craft load '{blueprintPath}' requested by {sender?.DisplayName ?? "a player"}");
+                SpawnWaveMode.HostTryLoadCraft(blueprintPath);
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch] Failed to handle craft load request: {ex.Message}");
+            }
+        }
+
         /// <summary>Client: ask the host to run the wave repair for everyone.</summary>
         public static void RequestWaveRepairFromHost()
         {
@@ -606,8 +889,8 @@ namespace AdventurePatch
             }
         }
 
-        /// <summary>Host: send the kill quota progress bar state to modded clients.</summary>
-        public static void SendWaveProgressToClients(bool active, int percentComplete, int waveNumber)
+        /// <summary>Host: send the wave progress bar state and label to modded clients.</summary>
+        public static void SendWaveProgressToClients(bool active, int percentComplete, int waveNumber, string detail)
         {
             try
             {
@@ -619,12 +902,34 @@ namespace AdventurePatch
                     if (!ModdedVersions.ContainsKey(connection.UniqueId)) continue;
                     NetSys.System.SendMessageFromHostToOnePlayer(_identity,
                         nameof(AP_RpcListener.AP_Client_ReceiveWaveProgress), connection,
-                        active, percentComplete, waveNumber);
+                        active, percentComplete, waveNumber, detail ?? "");
                 }
             }
             catch (Exception ex)
             {
                 AdvLogger.LogInfo($"[AdventurePatch] Failed to send wave progress: {ex.Message}");
+            }
+        }
+
+        /// <summary>Host: show/hide the pre-defeat screen on modded clients.</summary>
+        public static void SendPreDefeatToClients(bool active, float difficulty, bool isEscalation, string note)
+        {
+            try
+            {
+                if (!Net.IsServer) return;
+                EnsureRegistered();
+                if (!IsRegistered) return;
+                foreach (var connection in GetOtherPlayers())
+                {
+                    if (!ModdedVersions.ContainsKey(connection.UniqueId)) continue;
+                    NetSys.System.SendMessageFromHostToOnePlayer(_identity,
+                        nameof(AP_RpcListener.AP_Client_ReceivePreDefeat), connection,
+                        active, difficulty, isEscalation, note ?? "");
+                }
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch] Failed to send pre-defeat state: {ex.Message}");
             }
         }
 
@@ -844,10 +1149,17 @@ namespace AdventurePatch
             }
         }
 
-        internal static void ApplyWaveProgressFromHost(bool active, int percentComplete, int waveNumber)
+        internal static void ApplyWaveProgressFromHost(bool active, int percentComplete, int waveNumber, string detail)
         {
             if (Net.IsServer) return;
-            WaveProgressBar.ApplyFromHost(active, percentComplete, waveNumber);
+            WaveProgressBar.ApplyFromHost(active, percentComplete, waveNumber, detail);
+        }
+
+        internal static void ApplyPreDefeatFromHost(bool active, float difficulty, bool isEscalation, string note)
+        {
+            if (Net.IsServer) return;
+            if (active) WavePreDefeatScreen.Show(difficulty, isEscalation, note);
+            else WavePreDefeatScreen.Clear();
         }
 
         internal static void HandleClientWaveRepairRequest(MessageInfo info)

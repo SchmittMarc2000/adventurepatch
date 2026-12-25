@@ -103,12 +103,14 @@ namespace AdventurePatch
                 }
             }
 
-            uint maxenemycount = ProfileManager.Instance.GetModule<AP_MConfig>().MaxEnemyCount;
-            bool flag2 = enemycount >= (int)maxenemycount;
+            AP_MConfig spawnConfig = ProfileManager.Instance.GetModule<AP_MConfig>();
+            bool miscLimitsEnabled = spawnConfig.enemyMiscSettingsEnabled;
+            uint maxenemycount = spawnConfig.MaxEnemyCount;
+            bool flag2 = miscLimitsEnabled && enemycount >= (int)maxenemycount;
             if (!flag2)
             {
-                uint maxenemyvolume = ProfileManager.Instance.GetModule<AP_MConfig>().MaxEnemyVolume;
-                bool flag3 = enemyvolume > (float)maxenemyvolume;
+                uint maxenemyvolume = spawnConfig.MaxEnemyVolume;
+                bool flag3 = miscLimitsEnabled && enemyvolume > (float)maxenemyvolume;
                 if (!flag3)
                 {
                     RandomSelection<WorldSpecificationFactionDesign> randomSelection = new RandomSelection<WorldSpecificationFactionDesign>();
@@ -189,20 +191,17 @@ namespace AdventurePatch
 
                 if (!isCustomEncounter || encounter == null)
                 {
+                    AdventurePatchUtils.EnemyTypePreference typePreference = AdventurePatchUtils.GetEnemyTypePreference();
                     worldSpecificationFactionDesign2 = randomSelection.Select(delegate (WorldSpecificationFactionDesign t)
                     {
                         float difficulty = InstanceSpecification.i.Adventure.WarpPlaneDifficulty;
-                        if(ProfileManager.Instance.GetModule<AP_MConfig>().waveMode)
-                        {
-                        }
                         if (ProfileManager.Instance.GetModule<AP_MConfig>().MaterialScaling)
                         {
                             difficulty = AdventurePatchUtils.CalculateDifficulty(AdventurePatchUtils.CalculatePlayerTeamCost());
                         }
-                        if (ProfileManager.Instance.GetModule<AP_MConfig>().OverrideSpawnDifficulty)
-                            difficulty = ProfileManager.Instance.GetModule<AP_MConfig>().SpawnDifficulty;
 
-                        float num3 = Maths.NormalProbability(difficulty, t.AdventureModeDifficultyMean, t.AdventureModeDifficultySigma) * t.AdventureModeChance;
+                        float typeWeight = AdventurePatchUtils.GetEnemyTypePreferenceMultiplier(t.BlueprintType, typePreference);
+                        float num3 = Maths.NormalProbability(difficulty, t.AdventureModeDifficultyMean, t.AdventureModeDifficultySigma) * t.AdventureModeChance * typeWeight;
                         return (double)num3;
                     });
                 }
@@ -323,23 +322,14 @@ namespace AdventurePatch
                 {
                     float difficulty = InstanceSpecification.i.Adventure.WarpPlaneDifficulty;
                     float difficultyFactor = 1f;
-                    if (ProfileManager.Instance.GetModule<AP_MConfig>().OverrideSpawnDifficulty)
-                        difficulty = ProfileManager.Instance.GetModule<AP_MConfig>().SpawnDifficulty;
                     if (ProfileManager.Instance.GetModule<AP_MConfig>().MaterialScaling)
                     {
                         difficulty = AdventurePatchUtils.CalculateDifficulty(AdventurePatchUtils.CalculatePlayerTeamCost());
                         difficulty += ProfileManager.Instance.GetModule<AP_MConfig>().ScalingOffset;
                         AdvLogger.LogInfo("applied offset: " + ProfileManager.Instance.GetModule<AP_MConfig>().ScalingOffset);
                     }
-                    if (ProfileManager.Instance.GetModule<AP_MConfig>().waveMode)
-                    {
-                        if (SpawnWaveMode.detectedSubmarine)
-                        {
-                            difficulty *= 1.3f;
-                            AdvLogger.LogInfo("increased difficulty because the player uses submarines ");
-                        }
-                    }
                     AdvLogger.LogInfo("final difficulty for spawn: " + difficulty);
+                    AdventurePatchUtils.EnemyTypePreference typePreference = AdventurePatchUtils.GetEnemyTypePreference();
                     
                     worldSpecificationFactionDesign2 = randomSelection.Select(delegate (WorldSpecificationFactionDesign t)
                     {
@@ -352,15 +342,8 @@ namespace AdventurePatch
                                 AdvLogger.LogInfo("encounter was among enemy names list");
                                 chanceFactor = 0.1f;            //reduce repeat occurences
                             }
-                            if(SpawnWaveMode.detectedSubmarine)
-                            {
-                                if(t.BlueprintType == enumBlueprintType.Submarine)
-                                {
-                                    chanceFactor *= 10;
-                                    AdvLogger.LogInfo("increased spawning odds for submarine tenfold! " + t.Name);
-                                }
-                            }
                         }
+                        chanceFactor *= AdventurePatchUtils.GetEnemyTypePreferenceMultiplier(t.BlueprintType, typePreference);
 
                         float num3 = Maths.NormalProbability(difficulty * difficultyFactor, t.AdventureModeDifficultyMean, t.AdventureModeDifficultySigma) * t.AdventureModeChance*chanceFactor;
                         return (double)num3;

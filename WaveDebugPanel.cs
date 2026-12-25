@@ -36,6 +36,8 @@ namespace AdventurePatch
                 string ranges = string.IsNullOrEmpty(SpawnWaveMode.DebugRangesText)
                     ? "ranges not calculated yet"
                     : SpawnWaveMode.DebugRangesText;
+                AdventurePatchUtils.EnemyTypePreference preference = AdventurePatchUtils.GetEnemyTypePreference();
+                string typeMultipliers = $"enemy type multipliers: ship {preference.Ship:F2}   flying {preference.Flying:F2}   submarine {preference.Submarine:F2}";
                 string nextSpawn;
                 if (!SpawnWaveMode.IsWaveActive)
                 {
@@ -66,14 +68,15 @@ namespace AdventurePatch
                     $"wave type: {SpawnWaveMode.WaveTypeName}   wave: {SpawnWaveMode.CurrentWave}",
                     nextSpawn,
                     $"player craft cost: {SpawnWaveMode.PlayerCraftCost:F0}   effective: {SpawnWaveMode.EffectivePlayerCraftCost:F0}",
+                    typeMultipliers,
                     ranges,
                     $"last spawned enemy cost: {SpawnWaveMode.LastSpawnedEnemyCost:F0}",
-                    $"min: {SpawnWaveMode.RangeMinCost:F0}   max: {SpawnWaveMode.RangeMaxCost:F0}"
+                    $"min: {SpawnWaveMode.RangeMinCost:F0}   max: {SpawnWaveMode.RangeMaxCost:F0}   avg: {SpawnWaveMode.AverageEnemyCost:F0}"
                 };
 
                 const float lineHeight = 17f;
                 const float padding = 6f;
-                const float width = 440f;
+                const float width = 540f;
                 float height = padding * 2f + lines.Length * lineHeight;
                 float x = 10f;
                 float y = 10f;

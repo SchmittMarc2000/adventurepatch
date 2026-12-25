@@ -18,7 +18,7 @@ namespace AdventurePatch
             var config = ProfileManager.Instance.GetModule<AP_MConfig>();
             //if (!config.EnemyDropChanges) return;
 
-            float percentage = config.EnemyDropPercentage;
+            float percentage = config.enemyMiscSettingsEnabled ? config.EnemyDropPercentage : 10f;
             if (InstanceSpecification.i != null && InstanceSpecification.i.Header != null)
             {
                 InstanceSpecification.i.Header.CommonSettings.EnemyBlockDestroyedResourceDrop = percentage * 0.01f;

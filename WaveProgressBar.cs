@@ -24,9 +24,12 @@ namespace AdventurePatch
         /// <summary>0..1 progress towards winning the round (100% = threshold reached).</summary>
         public static float Progress { get; private set; }
         public static int WaveNumber { get; private set; }
+        /// <summary>Host-provided label (includes wave type, survival time or escalation difficulty/kills).</summary>
+        public static string Detail { get; private set; } = "";
 
         private static int _lastBroadcastPercent = -1;
         private static int _lastBroadcastWave = -1;
+        private static string _lastBroadcastDetail = "";
         private static bool _lastBroadcastActive;
         private static float _lastBroadcastTime;
         private static Texture2D _whiteTexture;
@@ -49,43 +52,50 @@ namespace AdventurePatch
             Active = false;
             Progress = 0f;
             WaveNumber = 0;
+            Detail = "";
             _lastBroadcastActive = false;
             _lastBroadcastPercent = -1;
             _lastBroadcastWave = -1;
+            _lastBroadcastDetail = "";
+            WavePreDefeatScreen.Clear();
         }
 
         /// <summary>Host/local state update. On the server, changes are broadcast to modded clients.</summary>
-        public static void SetHostState(bool active, int percentComplete, int waveNumber)
+        public static void SetHostState(bool active, int percentComplete, int waveNumber, string detail)
         {
-            ApplyState(active, percentComplete, waveNumber);
+            ApplyState(active, percentComplete, waveNumber, detail);
             if (!Net.IsServer) return;
 
+            detail = detail ?? "";
             bool changed = active != _lastBroadcastActive
                 || percentComplete != _lastBroadcastPercent
-                || waveNumber != _lastBroadcastWave;
+                || waveNumber != _lastBroadcastWave
+                || detail != _lastBroadcastDetail;
             // Periodic refresh (1s) lets late joiners and missed packets converge.
             if (changed || Time.time - _lastBroadcastTime >= 1f)
             {
                 _lastBroadcastActive = active;
                 _lastBroadcastPercent = percentComplete;
                 _lastBroadcastWave = waveNumber;
+                _lastBroadcastDetail = detail;
                 _lastBroadcastTime = Time.time;
-                AP_SyncRpc.SendWaveProgressToClients(active, percentComplete, waveNumber);
+                AP_SyncRpc.SendWaveProgressToClients(active, percentComplete, waveNumber, detail);
             }
         }
 
         /// <summary>Client side: apply the state received from the host.</summary>
-        public static void ApplyFromHost(bool active, int percentComplete, int waveNumber)
+        public static void ApplyFromHost(bool active, int percentComplete, int waveNumber, string detail)
         {
             if (Net.IsServer) return;
-            ApplyState(active, percentComplete, waveNumber);
+            ApplyState(active, percentComplete, waveNumber, detail);
         }
 
-        private static void ApplyState(bool active, int percentComplete, int waveNumber)
+        private static void ApplyState(bool active, int percentComplete, int waveNumber, string detail)
         {
             Active = active;
             Progress = Mathf.Clamp01(percentComplete / 100f);
             WaveNumber = waveNumber;
+            Detail = detail ?? "";
         }
 
         /// <summary>Draws the bar; called from the cHud.OnGuiInternal postfix.</summary>
@@ -132,7 +142,9 @@ namespace AdventurePatch
                     GUI.color = oldColor;
 
                     int percent = Mathf.FloorToInt(Progress * 100f);
-                    string text = $"Wave {WaveNumber}: {percent}% Complete";
+                    string text = string.IsNullOrEmpty(Detail)
+                        ? $"Wave {WaveNumber}: {percent}% Complete"
+                        : Detail;
                     GUI.Label(new Rect(x, y - 1f, barWidth, barHeight + 2f), text, _labelStyle);
                 }
                 finally
@@ -156,6 +168,7 @@ namespace AdventurePatch
         {
             WaveProgressBar.DrawHud();
             WaveDebugPanel.Draw();
+            WavePreDefeatScreen.Draw();
         }
     }
 }

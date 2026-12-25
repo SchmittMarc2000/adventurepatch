@@ -1,4 +1,4 @@
-﻿using AdventurePatch;
+using AdventurePatch;
 using BrilliantSkies.Core;
 using BrilliantSkies.Core.Logger;
 using BrilliantSkies.Core.Networking;
@@ -70,7 +70,7 @@ namespace AdventurePatch
             Instance = this;
         }
         public static AP_Ui Instance { get; private set; }
-        public void adventureWarp(string gatetype = "alone", int difficultyoffset = 0)
+        public static void PerformAdventureWarp(string gatetype = "alone", int difficultyoffset = 0)
         {
             if (!InstanceSpecification.i.Header.IsAdventure)
             {
@@ -121,7 +121,7 @@ namespace AdventurePatch
             }
         }
 
-        private void destroyEnemies()
+        internal static void DestroyAllEnemiesLocal()
         {
             int vehiclecount = StaticConstructablesManager.Constructables.Count;
             for (int i = 0; i < vehiclecount; i++)
@@ -135,27 +135,8 @@ namespace AdventurePatch
                 }
             }
         }
-        private void requestRepair()
-        {
-            SpawnWaveMode.calculateRepaircostAndRepair();
-        }
-        private void requestWaveStop()
-        {
-            SpawnWaveMode.StopWaveMode();
-        }
-        private void repairAllAllied()
-        {
-            for (int i = 0; i < StaticConstructablesManager.Constructables.Count; i++)
-            {
-                MainConstruct mainConstruct = StaticConstructablesManager.Constructables[i];
-                if (mainConstruct != null && mainConstruct.GetTeam() == GAME_STATE.MyTeam)
-                {
-                    AdventurePatchUtils.RepairConstruct(mainConstruct);
-                }
-            }
-        }
 
-        private void spawnEnemy()
+        internal static void SpawnEnemyLocal()
         {
             AdventureModeProgression.SpawnAForce();
         }
@@ -198,11 +179,11 @@ namespace AdventurePatch
             }
         }
 
-        public override Content Name => new Content("Adventurepatch", new ToolTip("The options menu for the Adventurepatches Mod"));
+        public override Content Name => new Content("AdventurePatch", new ToolTip("Options for the AdventurePatch mod."));
         public override void Build()
         {
-
             AdvLogger.LogInfo("Building Adventurepatch options screen");
+            AP_MConfig config = _focus;
 
             // Status ribbon: mod version + which players are in the session and whether their mod matches
             ScreenSegmentTable statusRibbon = CreateTableSegment(1, 2);
@@ -210,417 +191,33 @@ namespace AdventurePatch
             statusRibbon.NameWhereApplicable = "AdventurePatch Status";
             statusRibbon.SpaceBelow = 20f;
             statusRibbon.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-
             statusRibbon.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
-                _focus,
+                config,
                 M.m((AP_MConfig I) => AP_SyncRpc.GetRibbonText())));
 
-            ScreenSegmentTable mainSelection = CreateTableSegment(4, 2);
-            mainSelection.SqueezeTable = false;
-            mainSelection.NameWhereApplicable = "Mode Selection";
-            mainSelection.SpaceBelow = 40f;
-            mainSelection.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-
-            mainSelection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "QOL Only",
-                "Only Enables Quality of life Patches.",
-                (AP_MConfig I, bool b) =>
-                {
-                    if (b)
-                    {
-                        I.challengeMode = false;
-                        I.waveMode = false;
-                        I.BlockRandomSpawns = false;
-                    }
-                },
-                (AP_MConfig I) => !I.challengeMode && !I.waveMode));
-
-            mainSelection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Challenge Runs",
-                "When the base gamemode isnt enough for you",
-                (AP_MConfig I, bool b) =>
-                {
-                    if (b)
-                    {
-                        I.waveMode = false;
-                        I.challengeMode = true;
-                        I.BlockRandomSpawns = false;
-                    }
-                    else
-                    {
-                        I.challengeMode = false;
-                    }
-                },
-                (AP_MConfig I) => I.challengeMode));
-
-            mainSelection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Wave Defense Mode",
-                "Enables the Wave Defense Gamemode.",
-                (AP_MConfig I, bool b) =>
-                {
-                    if (b)
-                    {
-                        I.challengeMode = false;
-                        I.waveMode = true;
-                    }
-                    else
-                    {
-                        I.waveMode = false;
-                    }
-                },
-                (AP_MConfig I) => I.waveMode));
-
-            var sandboxbutton = mainSelection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Allow Cheating/Debugging",
-                "Not intended to be balanced.",
-                (AP_MConfig I, bool b) => I.AllowSandboxing = b,
-                (AP_MConfig I) => I.AllowSandboxing));
-            sandboxbutton.SetConditionalDisplayFunction(() => !Net.IsClient);
-
-            ScreenSegmentTable QOLSettings = CreateTableSegment(4, 2);
-            QOLSettings.SqueezeTable = false;
-            QOLSettings.NameWhereApplicable = "QOL Settings";
-            QOLSettings.SpaceBelow = 40f;
-            QOLSettings.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-
-            QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Allow fortress spawning",
-                "Determines if Fortresses are allowed to spawn.",
-                (AP_MConfig I, bool b) => I.SpawnFortress = b,
-                (AP_MConfig I) => I.SpawnFortress));
-
-            QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Ignore Heartstones",
-                "Allows shooting and surviving without Heartstone",
-                (AP_MConfig I, bool b) => I.IgnoreHeartstone = b,
-                (AP_MConfig I) => I.IgnoreHeartstone));
-
-            QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Allow Freezing in all modes",
-                "Allows caps lock freeze of vehicles outside of designer mode",
-                (AP_MConfig I, bool b) => I.AllowFreeze = b,
-                (AP_MConfig I) => I.AllowFreeze));
-
-            QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Allow god mode for Rambot",
-                "The player will no longer take damage.",
-                (AP_MConfig I, bool b) => I.PreventDamage = b,
-                (AP_MConfig I) => I.PreventDamage));
-
-            QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Disable teleport restrictions",
-                "Removes the 30m reach limit for sitting in chairs and using teleport pads, and re-enables warping/teleporting to your craft via the control menu button in adventure mode.",
-                (AP_MConfig I, bool b) => I.disableTeleportLimits = b,
-                (AP_MConfig I) => I.disableTeleportLimits));
-
-            QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Adjust Losecondition",
-                "On: when the current main vehicle is gone, the most expensive surviving allied vehicle becomes the new main vehicle (and the vanilla destruction fail condition follows it), so you only lose when all allied vehicles are gone. Off: the vanilla lose condition applies unchanged.",
-                (AP_MConfig I, bool b) => I.AdjustWincon = b,
-                (AP_MConfig I) => I.AdjustWincon));
-
-            QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Ignore bell altitude checks",
-                "Allows ringing the Bell regardless of Altitude.",
-                (AP_MConfig I, bool b) => I.IgnoreAltitude = b,
-                (AP_MConfig I) => I.IgnoreAltitude));
-
-            QOLSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 1, 300, 1f, 60f,
-                M.m((AP_MConfig I) => I.AdventureBellDelay),
-                "Bell cooldown (seconds)",
-                (AP_MConfig I, float f) => I.AdventureBellDelay = (int)f,
-                new ToolTip("Cooldown of the Adventurebell in seconds.")));
-
-            var RZChangeToggle = QOLSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-               "Resource zone modifications",
-               "Enable scaling of resource zone material amounts based on warpdifficulty and modification of the base value.",
-               (AP_MConfig I, bool b) => I.ResourceZoneDiffScaling = b,
-               (AP_MConfig I) => I.ResourceZoneDiffScaling));
-            RZChangeToggle.SetConditionalDisplayFunction(() => !_focus.waveMode);
-
-            QOLSettings.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
-                _focus,
-                M.m((AP_MConfig I) => Net.IsClient
-                    ? (I.childLock
-                        ? "The host has locked settings changes. Your changes are reverted."
-                        : "Your settings changes are applied to the whole game.")
-                    : "")));
-
-            ScreenSegmentTable waveModeSettings = CreateTableSegment(3, 15);
-            waveModeSettings.SqueezeTable = false;
-            waveModeSettings.NameWhereApplicable = "Wave Mode Settings";
-            waveModeSettings.SpaceBelow = 40f;
-            waveModeSettings.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-            waveModeSettings.SetConditionalDisplay(() => _focus.waveMode);
-
-            var waveModeSpawningDistributionTest = waveModeSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "DEBUG: Test spawning distribution",
-                "DEBUG: Test the distribution of enemy spawns before spawning enemies.",
-                (AP_MConfig I, bool b) => I.testDistribution = b,
-                (AP_MConfig I) => I.testDistribution));
-
-            // Wave behaviour selection: survive timer vs kill quota
-            waveModeSettings.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
-                _focus,
-                M.m((AP_MConfig I) => I.waveKillQuota
-                    ? "Wave behavior: Kill Quota (scheduled from duration, team cost and Danger Level)"
-                    : "Wave behavior: Survive X Seconds (hack and slay)")));
-
-            waveModeSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Kill Quota mode",
-                "Off: Survive X Seconds (hack and slay) - the wave ends when the wave duration runs out. " +
-                "On: the wave has a quota of enemies to kill. The scheduled enemies are predetermined at wave start from the craft that can spawn; " +
-                "5 enemies always spawn plus one per 'seconds per enemy' of wave duration (18s at low team cost, ~30s at 200k, 45s at 400k, 60s at 800k+). " +
-                "The Danger Level applies the same enemy cost range scaling as survive mode (harder waves face costlier enemies, easier waves weaker ones and slower spawns) and the required destruction percentage (50% at level 1 up to 90% at level 10).",
-                (AP_MConfig I, bool b) => I.waveKillQuota = b,
-                (AP_MConfig I) => I.waveKillQuota));
-
-
-            waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 120, 1200, 15, 240,
-                M.m((AP_MConfig I) => I.waveDuration),
-                "Wave duration",
-                (AP_MConfig I, float f) => I.waveDuration = f,
-                new ToolTip("Duration of waves in seconds (Survive mode). In Kill Quota mode the duration adds one scheduled enemy per seconds-per-enemy (based on team cost) on top of the 5 base enemies.")));
-
-            waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 1, 10, 1, 5,
-                M.m((AP_MConfig I) => I.difficultyLevel),
-                "Danger level",
-                (AP_MConfig I, float f) => I.difficultyLevel = (int)f,
-                new ToolTip("Lower values (1-4) is easier, 5 is even, above 5 is hard.")));
-
-            waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 0, 100000, 5000, 0,
-                M.m((AP_MConfig I) => I.bonusStartingMaterial),
-                "Bonus starting Material",
-                (AP_MConfig I, float f) => I.bonusStartingMaterial = (int)f,
-                new ToolTip("If you want to start with more material in Wavemode. Difficulty is unaffected.")));
-
-
-            waveModeSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Spawn dangerous enemies twice as far away",
-                "On: nukes, rammers, fast fliers and spacecraft are included in wave enemy selection normally (no early-game exclusion, effective-cost inflation or chance penalties), but spawn at twice the normal distance. " +
-                "Off: the old selection nerfs apply instead.",
-                (AP_MConfig I, bool b) => I.spawnDangerousEnemiesFar = b,
-                (AP_MConfig I) => I.spawnDangerousEnemiesFar));
-
-            waveModeSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus, "Repair All Allied Craft", new ToolTip("This button will repair all allied vehicles."), (AP_MConfig ) => requestRepair()));
-
-            waveModeSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus, "Stop Current wave", new ToolTip("Stops the current wave without handing out rewards."), (AP_MConfig) => requestWaveStop()));
-
-            // Add rebind button for Start Wave
-            waveModeSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus,
-                $"Rebind Start Wave ({ProfileManager.Instance.GetModule<AP_MConfig>().StartWaveKey.ToString()})",
-                new ToolTip($"Click then press a key to rebind Start Wave "),
-                (AP_MConfig I) => StartRebinding("StartWave")
-            ));
-
-            waveModeSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus,
-                $"Rebind Stop Wave ({ProfileManager.Instance.GetModule<AP_MConfig>().StopWaveKey.ToString()})",
-                new ToolTip($"Click then press a key to rebind Stop Wave "),
-                (AP_MConfig I) => StartRebinding("StopWave")
-            ));
-
-            // For rebinding status (dynamic)
-            waveModeSettings.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
-                _focus,
-                M.m((AP_MConfig I) => _isRebinding ? $"Press any key for {_rebindingAction}..." : "")
-            ));
-
-            // Resource Zone Settings 
-            ScreenSegmentTable resourceZoneSettings = CreateTableSegment(3, 2);
-            resourceZoneSettings.SqueezeTable = false;
-            resourceZoneSettings.NameWhereApplicable = "Resource Zone Settings";
-            resourceZoneSettings.SpaceBelow = 40f;
-            resourceZoneSettings.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-            resourceZoneSettings.SetConditionalDisplay(() => !Net.IsClient && !_focus.waveMode && _focus.ResourceZoneDiffScaling);
-
-            var resSlider0 = resourceZoneSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 0, 100000, 5000, 40000,
-                M.m((AP_MConfig I) => I.ResourceZoneBaseMaterial),
-                "Resource Zone base material amount",
-                (AP_MConfig I, float f) => I.ResourceZoneBaseMaterial = (int)f,
-                new ToolTip("The base materials for a resource zone. Setting this to 0 will stop them from spawning entirely.")));
-            resSlider0.SetConditionalDisplayFunction(() => _focus.ResourceZoneDiffScaling);
-
-            var resSlider1 = resourceZoneSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 1, 1800, 30f, 900f,
-                M.m((AP_MConfig I) => I.ResourceZoneClampedDrainTime),
-                "Resource Zone drain time clamp (seconds)",
-                (AP_MConfig I, float f) => I.ResourceZoneClampedDrainTime = (int)f,
-                new ToolTip("Spawned Resource zones gain increased material generation rates and will take at least this long to drain entirely.")));
-            resSlider1.SetConditionalDisplayFunction(() => _focus.ResourceZoneDiffScaling);
-
-            var resSlider2 = resourceZoneSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 0, 2000, 50f, 500f,
-                M.m((AP_MConfig I) => I.BonusMaterialPerDifficultyLevel),
-                "Resource zone bonus materials per difficulty level",
-                (AP_MConfig I, float f) => I.BonusMaterialPerDifficultyLevel = f,
-                new ToolTip("Extra reserve material in resource zones added for each difficulty level.")));
-            resSlider2.SetConditionalDisplayFunction(() => _focus.ResourceZoneDiffScaling);
-
-            // Challenge Mode Select 
-            ScreenSegmentTable challengeSelection = CreateTableSegment(3, 2);
-            challengeSelection.SqueezeTable = false;
-            challengeSelection.NameWhereApplicable = "Challenge Mode Selection";
-            challengeSelection.SpaceBelow = 40f;
-            challengeSelection.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-            challengeSelection.SetConditionalDisplay(() => !_focus.waveMode && _focus.challengeMode);
-
-            // Scale difficulty dynamically
-            challengeSelection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Scale difficulty dynamically",
-                "The difficulty will scale according to material cost of allied craft.",
-                (AP_MConfig I, bool b) =>
-                {
-                    if (b)
-                    {
-                        I.ForceEnemySpawns = false;
-                        I.autoIncreaseDifficulty = false;
-                        I.MaterialScaling = true;
-                    }
-                    else if (I.MaterialScaling)
-                    {
-                        I.MaterialScaling = false;
-                    }
-                },
-                (AP_MConfig I) => I.MaterialScaling));
-
-            // Force enemy spawns
-            var forceSpawnToggle = challengeSelection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Force enemy spawns",
-                "Forces enemy spawns to happen, even if the bell is not rung.",
-                (AP_MConfig I, bool b) =>
-                {
-                    if (b)
-                    {
-                        I.MaterialScaling = false;
-                        I.autoIncreaseDifficulty = false;
-                        I.ForceEnemySpawns = true;
-                    }
-                    else if (I.ForceEnemySpawns)
-                    {
-                        I.ForceEnemySpawns = false;
-                    }
-                },
-                (AP_MConfig I) => I.ForceEnemySpawns));
-
-            // Increase difficulty by a configurable amount based on a timer
-            var autoIncDifficultyToggle = challengeSelection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                $"Increase difficulty by {_focus.autoIncreaseAmount} based on a timer",
-                "The difficulty will increase every X seconds",
-                (AP_MConfig I, bool b) =>
-                {
-                    if (b)
-                    {
-                        I.MaterialScaling = false;
-                        I.ForceEnemySpawns = false;
-                        I.autoIncreaseDifficulty = true;
-                    }
-                    else if (I.autoIncreaseDifficulty)
-                    {
-                        I.autoIncreaseDifficulty = false;
-                    }
-                },
-                (AP_MConfig I) => I.autoIncreaseDifficulty));
-
-            //Challenge mode settings
-            ScreenSegmentTable diffSection = CreateTableSegment(3, 15);
-            diffSection.SqueezeTable = false;
-            diffSection.NameWhereApplicable = "Challenge Mode Settings";
-            diffSection.SpaceBelow = 40f;
-            diffSection.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-            diffSection.SetConditionalDisplay(() => !_focus.waveMode && _focus.challengeMode && (_focus.MaterialScaling || _focus.ForceEnemySpawns || _focus.autoIncreaseDifficulty));
-
-            var offsetSlider = diffSection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, -20, 20, 5, -5,
-                M.m((AP_MConfig I) => I.ScalingOffset),
-                "Difficulty offset",
-                (AP_MConfig I, float f) => I.ScalingOffset = (int)f,
-                new ToolTip("Offset applied to the dynamical difficulty. equal cost is achieved around -5.")));
-            offsetSlider.SetConditionalDisplayFunction(() => _focus.MaterialScaling);
-
-            var autoIncTimer = diffSection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 180, 1800, 15, 300,
-                M.m((AP_MConfig I) => I.autoIncreaseTime),
-                "Time between difficulty increases",
-                (AP_MConfig I, float f) => I.autoIncreaseTime = (int)f,
-                new ToolTip($"The difficulty will increase by {_focus.autoIncreaseAmount} on this timer.")));
-            autoIncTimer.SetConditionalDisplayFunction(() => _focus.autoIncreaseDifficulty && !_focus.waveMode);
-
-            var autoIncAmount = diffSection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 1, 20, 1, 5,
-                M.m((AP_MConfig I) => I.autoIncreaseAmount),
-                "Difficulty increase amount",
-                (AP_MConfig I, float f) => I.autoIncreaseAmount = (int)f,
-                new ToolTip("The difficulty will increase by this amount on the timer. Vanilla default is 5.")));
-            autoIncAmount.SetConditionalDisplayFunction(() => _focus.autoIncreaseDifficulty && !_focus.waveMode);
-
-            var forceSpawnDelaySlider = diffSection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 5, 600, 5, 60,
-                M.m((AP_MConfig I) => I.EnemySpawnDelay),
-                "Time between forced enemy spawns",
-                (AP_MConfig I, float f) => I.EnemySpawnDelay = (uint)f,
-                new ToolTip("Time between spawns in seconds.")));
-            forceSpawnDelaySlider.SetConditionalDisplayFunction(() => _focus.ForceEnemySpawns && !_focus.waveMode);
-
-            var gracePeriodSlider = diffSection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 60, 1800, 30, 600,
-                M.m((AP_MConfig I) => I.GracePeriod),
-                "Grace period (s)",
-                (AP_MConfig I, float f) =>
-                {
-                    I.GracePeriod = f;
-                    AdventureModeProgression_RunAdventureMode_Patch.updateSettings();
-                },
-                new ToolTip("Increase of difficulty or the first spawn may happen after at least this much time passed.")));
-            gracePeriodSlider.SetConditionalDisplayFunction(() => (_focus.ForceEnemySpawns || _focus.autoIncreaseDifficulty) && !_focus.waveMode);
-
-
-            // Enemy Settings Section
-            ScreenSegmentTable enemySection = CreateTableSegment(3, 15);
-            enemySection.SqueezeTable = false;
-            enemySection.NameWhereApplicable = "Enemy Spawn Settings";
-            enemySection.SpaceBelow = 40f;
-            enemySection.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-
-            enemySection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 10000, 250000, 5000, 30000,
-                M.m((AP_MConfig I) => I.MaxEnemyVolume),
-                "Maximum enemy volume",
-                (AP_MConfig I, float f) => I.MaxEnemyVolume = (uint)f,
-                new ToolTip("If the combined volume of all enemies exceeds this value, no new enemies will be spawned.")));
-
-            enemySection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 5, 100, 5, 10,
-                M.m((AP_MConfig I) => I.MaxEnemyCount),
-                "Maximum number of enemies",
-                (AP_MConfig I, float f) => I.MaxEnemyCount = (uint)f,
-                new ToolTip("If the total number of enemies reaches this limit, no additional enemies will be spawned.")));
-
-            var harvestAmountSlider = enemySection.AddInterpretter(
-                SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(
-                    _focus, 0, 100, 1f, 10f,
-                    M.m((AP_MConfig I) => I.EnemyDropPercentage),
-                    "Enemy resource drop percentage",
-                    (AP_MConfig I, float f) =>
-                    {
-                        I.EnemyDropPercentage = f;
-                        EnemyDropManager.ApplyEnemyDropSettings();
-                    },
-                    new ToolTip("Changes the percentage of dropped resources on kills.")
-                )
-            );
-            //harvestAmountSlider.SetConditionalDisplayFunction(() => !_focus.waveMode);
-
-            var distanceToggle = enemySection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Enemies spawn at a customiseable distance",
-                "Allow enemies to spawn at their preferred engagement range, respecting the minimum and bonus distance.",
-                (AP_MConfig I, bool b) => I.EnemySpawnDistancePatch = b,
-                (AP_MConfig I) => I.EnemySpawnDistancePatch));
-            distanceToggle.SetConditionalDisplayFunction(() => !_focus.waveMode);
-
-            var bonusDistanceSlider = enemySection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 1, 5000, 50f, 500f,
-                M.m((AP_MConfig I) => I.SpawnBonusDistance),
-                "Engagement range bonus distance",
-                (AP_MConfig I, float f) => I.SpawnBonusDistance = f,
-                new ToolTip("Extra distance added to the engagement range.")));
-            bonusDistanceSlider.SetConditionalDisplayFunction(() => _focus.EnemySpawnDistancePatch && !_focus.waveMode);
-
-            var minSpawnSlider = enemySection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 0, 10000, 100f, 2000f,
-                M.m((AP_MConfig I) => I.MinimumSpawnrange),
-                "Enemy minimum spawn distance",
-                (AP_MConfig I, float f) => I.MinimumSpawnrange = f,
-                new ToolTip("Enemies spawn at least this far away.")));
-            minSpawnSlider.SetConditionalDisplayFunction(() => _focus.EnemySpawnDistancePatch && !_focus.waveMode);
+            AP_SettingsSections.BuildModeSelection(this, config, true, "Mode Selection");
+            AP_SettingsSections.BuildQolSettings(this, config, "QOL Settings");
+            AP_SettingsSections.BuildWaveSettings(this, config, waveTable =>
+            {
+                waveTable.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Load Craft (pay materials)", new ToolTip("Pick a blueprint to spawn as a new allied craft. Payment is automatic: commodities if they cover the cost, otherwise stocked material in allied craft. Unaffordable blueprints are greyed out and cannot be selected."), (AP_MConfig I) => AP_SettingsSections.OpenLoadCraftPicker()));
+                waveTable.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Repair All Allied Craft", new ToolTip("Repairs and reloads all allied craft using materials."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.WaveRepair)));
+                waveTable.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Stop Current wave", new ToolTip("Stops the current wave without handing out rewards."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.WaveStop)));
+                waveTable.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config,
+                    $"Rebind Start Wave ({ProfileManager.Instance.GetModule<AP_MConfig>().StartWaveKey.ToString()})",
+                    new ToolTip("Click, then press a key to rebind Start Wave."),
+                    (AP_MConfig I) => StartRebinding("StartWave")));
+                waveTable.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config,
+                    $"Rebind Stop Wave ({ProfileManager.Instance.GetModule<AP_MConfig>().StopWaveKey.ToString()})",
+                    new ToolTip("Click, then press a key to rebind Stop Wave."),
+                    (AP_MConfig I) => StartRebinding("StopWave")));
+                waveTable.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
+                    config,
+                    M.m((AP_MConfig I) => _isRebinding ? $"Press any key for {_rebindingAction}..." : "")));
+            });
+            AP_SettingsSections.BuildResourceZoneSettings(this, config);
+            AP_SettingsSections.BuildChallengeSettings(this, config);
+            AP_SettingsSections.BuildEnemySettings(this, config);
+            AP_SettingsSections.BuildAdventureOverrides(this, config);
 
             // Multiplayer Sync Section
             ScreenSegmentTable mpSyncSection = CreateTableSegment(3, 15);
@@ -631,81 +228,64 @@ namespace AdventurePatch
             mpSyncSection.SetConditionalDisplay(() => !Net.IsClient);
 
             mpSyncSection.AddInterpretter(new SubjectiveDisplay<AP_MConfig>(
-                _focus,
+                config,
                 M.m((AP_MConfig I) => Net.IsConnected
                     ? $"Players running AdventurePatch: {AP_SyncRpc.ModdedPlayerCount} | Child lock: {(I.childLock ? "on" : "off")}"
                     : "Settings are sent automatically when players join your game.")));
 
-            mpSyncSection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
+            mpSyncSection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
                 "Child lock (players cannot change settings)",
-                "While active, players with the mod cannot change your settings from their options menu; their changes are reverted. Turn this off to let them change your mod settings, which then apply to the whole game.",
+                "Blocks other modded players from changing your settings; their changes are reverted. Off: they can change settings for everyone.",
                 (AP_MConfig I, bool b) =>
                 {
                     I.childLock = b;
-                    // Inform everyone about the new lock state right away.
                     AP_SyncRpc.SendSettingsToClients();
                 },
                 (AP_MConfig I) => I.childLock));
 
-            mpSyncSection.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus,
+            mpSyncSection.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config,
                 "Send settings to other players",
-                new ToolTip("Sends the mod settings of this game to all players. Players without the mod are unaffected."),
+                new ToolTip("Sends your mod settings to all players. Vanilla players are unaffected."),
                 (AP_MConfig I) => AP_SyncRpc.SendSettingsToClients()));
 
-            mpSyncSection.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus,
+            mpSyncSection.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config,
                 "Send game constants to other players",
-                new ToolTip("Copies this game's GameConstants (detection ranges, conversions, ...) to all players running the mod. Players without the mod are unaffected."),
+                new ToolTip("Sends this game's GameConstants (detection ranges, conversions, ...) to modded players."),
                 (AP_MConfig I) => AP_SyncRpc.SendGameConstantsToClients()));
 
-            // Sandbox buttons
+            // Debugging section
             ScreenSegmentTable sandBoxSettings = CreateTableSegment(3, 15);
             sandBoxSettings.SqueezeTable = false;
             sandBoxSettings.NameWhereApplicable = "Debugging Section";
             sandBoxSettings.SpaceBelow = 40f;
             sandBoxSettings.BackgroundStyleWhereApplicable = ConsoleStyles.Instance.Styles.Segments.OptionalSegmentDarkBackgroundWithHeader.Style;
-            sandBoxSettings.SetConditionalDisplay(() => _focus.AllowSandboxing && !Net.IsClient);
+            sandBoxSettings.SetConditionalDisplay(() => config.AllowSandboxing && !Net.IsClient);
 
-            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus, "Enter a Blue Portal", new ToolTip("This button will send you through a Blue Portal."), (AP_MConfig I) => adventureWarp()));
-            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus, "Enter a Green Portal", new ToolTip("This button will send you through a Green Portal."), (AP_MConfig I) => adventureWarp("easier")));
-            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus, "Enter a Red Portal", new ToolTip("This button will send you through a Red Portal."), (AP_MConfig I) => adventureWarp("harder")));
-            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus, "Spawn a Resource Zone", new ToolTip("This button will spawn a resource zone ontop of the main craft."), (AP_MConfig I) => spawnResourceZone()));
-            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus, "Spawn an Enemy", new ToolTip("This button will instantly spawn an enemy."), (AP_MConfig I) => spawnEnemy()));
-            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus, "Destroy All Enemies", new ToolTip("This button will instantly remove all enemies."), (AP_MConfig I) => destroyEnemies()));
-            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(_focus, "Repair All Allied Craft", new ToolTip("This button will repair all allied vehicles."), (AP_MConfig I) => repairAllAllied()));
+            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Enter a Blue Portal", new ToolTip("This button will send you through a Blue Portal."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.PortalBlue)));
+            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Enter a Green Portal", new ToolTip("This button will send you through a Green Portal."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.PortalGreen)));
+            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Enter a Red Portal", new ToolTip("This button will send you through a Red Portal."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.PortalRed)));
+            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Spawn a Resource Zone", new ToolTip("Spawns a resource zone."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.SpawnResourceZone)));
+            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Spawn an Enemy", new ToolTip("Instantly spawns an enemy."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.SpawnEnemy)));
+            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Destroy All Enemies", new ToolTip("Instantly removes all enemies."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.DestroyAllEnemies)));
+            sandBoxSettings.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Repair All Allied Craft", new ToolTip("Repairs all allied vehicles for free."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.FreeRepairAll)));
 
-            sandBoxSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
+            sandBoxSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
                 "Allow enemy spawning menu",
                 "Allows the x-menu to open in all game modes",
                 (AP_MConfig I, bool b) => I.AllowEnemySpawnUI = b,
                 (AP_MConfig I) => I.AllowEnemySpawnUI));
 
-            sandBoxSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
+            sandBoxSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
                 "Block enemy spawns",
-                "Blocks naturally occuring enemy spawns. the adventurebell and forced spawns still work.",
+                "Blocks naturally occurring enemy spawns. The Adventure Bell and forced spawns still work.",
                 (AP_MConfig I, bool b) => I.BlockRandomSpawns = b,
                 (AP_MConfig I) => I.BlockRandomSpawns));
 
-            var sliderToggle = sandBoxSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Override difficulty with custom slider value",
-                "Spawning enemies will use the custom value instead of the warp difficulty.",
-                (AP_MConfig I, bool b) => I.OverrideSpawnDifficulty = b,
-                (AP_MConfig I) => I.OverrideSpawnDifficulty));
-            sliderToggle.SetConditionalDisplayFunction(() => !_focus.MaterialScaling && !_focus.waveMode);
-
-            var difficultySlider = sandBoxSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(_focus, 0, 100, 5, 50,
-                M.m((AP_MConfig I) => I.SpawnDifficulty),
-                "Enemy Spawn difficulty",
-                (AP_MConfig I, float f) => I.SpawnDifficulty = (int)f,
-                new ToolTip("Spawned enemies will spawn according to this difficulty instead.")));
-            difficultySlider.SetConditionalDisplayFunction(() => _focus.OverrideSpawnDifficulty && !_focus.MaterialScaling && !_focus.waveMode);
-
-
-            sandBoxSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(_focus,
-                "Spawn dangerous enemies twice as far away",
-                "On: nukes, rammers, fast fliers and spacecraft are included in wave enemy selection normally (no early-game exclusion, effective-cost inflation or chance penalties), but spawn at twice the normal distance. " +
-                "Off: the old selection nerfs apply instead.",
-                (AP_MConfig I, bool b) => I.spawnDangerousEnemiesFar = b,
-                (AP_MConfig I) => I.spawnDangerousEnemiesFar));
+            sandBoxSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
+                "Show spawn range debug panel",
+                "Shows the wave spawn range, last enemy cost and next spawn countdown on the left of the HUD.",
+                (AP_MConfig I, bool b) => I.showDebugPanel = b,
+                (AP_MConfig I) => I.showDebugPanel));
 
             AdvLogger.LogInfo("Adventurepatch options screen built successfully");
         }

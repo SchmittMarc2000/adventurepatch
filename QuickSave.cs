@@ -66,6 +66,20 @@ namespace AdventurePatch
 
                 instance.Header.CommonSettings.ReferenceFrame = instance.Adventure.PrimaryForce.GetUniversalPositionOfForce(allowConstruct: true);
 
+                // If this adventure has never been saved to its slot, a quick save alone would copy only
+                // GameState files and create a quicksave missing header.state/designs.state. Restoring it
+                // produces a broken "ghost" slot. Run the normal save command first so the slot is complete.
+                if (!HasExistingSlotSave(planetFile, slot))
+                {
+                    AdvLogger.LogInfo("[QuickSave] Adventure has not been saved to its slot yet; running a normal save first.");
+                    if (!RunNormalSave(planetFile, slot, instance.Header.Name.ToString()))
+                    {
+                        AdvLogger.LogInfo("[QuickSave] Normal save failed, aborting quick save.");
+                        NetworkedInfoStore.Add("Quick save failed - could not save the adventure first.");
+                        return false;
+                    }
+                }
+
                 AdvLogger.LogInfo("[QuickSave] Writing game state...");
                 if (!WriteGameState(planetFile, slot, instance.Header.Name.ToString()))
                 {
@@ -138,6 +152,59 @@ namespace AdventurePatch
             {
                 AdvLogger.LogInfo($"[QuickSave] Failed to save: {ex.Message}\n{ex.StackTrace}");
                 NetworkedInfoStore.Add($"Quick save failed: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool HasExistingSlotSave(PlanetFile planetFile, int slot)
+        {
+            try
+            {
+                string slotFolder = planetFile.GetSaveSlotFolder(slot, SaveFileType.Adventure).FullName;
+                return File.Exists(Path.Combine(slotFolder, "state.state"))
+                    && File.Exists(Path.Combine(slotFolder, "header.state"))
+                    && File.Exists(Path.Combine(slotFolder, "designs.state"));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool RunNormalSave(PlanetFile planetFile, int slot, string name)
+        {
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            try
+            {
+                var saveLoad = new PlanetFileSaveLoad();
+                var saveToSlotMethod = typeof(PlanetFileSaveLoad).GetMethod("SaveToSlot", flags);
+                if (saveToSlotMethod == null)
+                {
+                    AdvLogger.LogInfo("[QuickSave] No SaveToSlot method found for the normal save");
+                    return false;
+                }
+                object result = saveToSlotMethod.Invoke(saveLoad, new object[] { planetFile, slot, SaveFileType.Adventure, name });
+                bool saved = true;
+                if (result != null)
+                {
+                    var savedProp = result.GetType().GetProperty("Saved");
+                    if (savedProp != null && savedProp.PropertyType == typeof(bool))
+                    {
+                        saved = (bool)savedProp.GetValue(result);
+                    }
+                    if (!saved)
+                    {
+                        var problemProp = result.GetType().GetProperty("Problem");
+                        AdvLogger.LogInfo($"[QuickSave] Normal save failed: {problemProp?.GetValue(result)}");
+                    }
+                }
+                AdvLogger.LogInfo($"[QuickSave] Normal save completed: {saved}");
+                return saved;
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[QuickSave] Normal save failed: {(ex.InnerException ?? ex).Message}");
                 return false;
             }
         }

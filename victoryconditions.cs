@@ -178,7 +178,7 @@ namespace AdventurePatch
             return changed;
         }
 
-        private static void RetargetVictoryConditions(ObjectId oldPrimaryId, ObjectId newPrimaryId, bool retargetDefaultCondition)
+        internal static void RetargetVictoryConditions(ObjectId oldPrimaryId, ObjectId newPrimaryId, bool retargetDefaultCondition)
         {
             try
             {
@@ -219,7 +219,7 @@ namespace AdventurePatch
             }
         }
 
-        private static void UpdateSpawnPoints(ObjectId oldPrimaryId, ObjectId newPrimaryId)
+        internal static void UpdateSpawnPoints(ObjectId oldPrimaryId, ObjectId newPrimaryId)
         {
             try
             {
@@ -295,7 +295,34 @@ namespace AdventurePatch
                 return true;
             }
 
-            if (!ProfileManager.Instance.GetModule<AP_MConfig>().AdjustWincon)
+            AP_MConfig config = ProfileManager.Instance?.GetModule<AP_MConfig>();
+            if (config == null) return true;
+
+            if (config.waveMode)
+            {
+                if (WavePreDefeatScreen.Active)
+                {
+                    return false;
+                }
+                if (config.AdjustWincon)
+                {
+                    EnsurePrimaryVehicle();
+                }
+                ConditionHeader assessed = InstanceSpecification.i.VictoryConditions.AssessConditions();
+                if (assessed != null && assessed.PassFail == enumPassFail.fail)
+                {
+                    AdvLogger.LogInfo($"[AdventurePatch] Wave Defense losing condition intercepted: {assessed.OneLiner?.ScrapableEnglish ?? assessed.PassFailDescription?.ScrapableEnglish ?? "failure"}");
+                    SpawnWaveMode.HandleWaveDefenseLosingCondition();
+                    return false;
+                }
+                if (config.AdjustWincon && HasAnyAlliedVehicle())
+                {
+                    return false;
+                }
+                return true;
+            }
+
+            if (!config.AdjustWincon)
             {
                 return true;
             }

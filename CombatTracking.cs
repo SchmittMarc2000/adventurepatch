@@ -7,7 +7,10 @@ using BrilliantSkies.Core.Networking;
 using BrilliantSkies.Core.Timing;
 using BrilliantSkies.Core.Types;
 using BrilliantSkies.FromTheDepths.Planets;
+using BrilliantSkies.Ftd.Constructs;
 using BrilliantSkies.Ftd.Constructs.Modules.All.FireDamage;
+using BrilliantSkies.Ftd.DamageLogging;
+using BrilliantSkies.Ftd.DamageModels;
 using BrilliantSkies.Ftd.Planets;
 using BrilliantSkies.Ftd.Planets.Factions;
 using BrilliantSkies.Ftd.Planets.Instances;
@@ -57,10 +60,65 @@ namespace AdventurePatch
             }
         }
 
+        private static FieldInfo _constructDamageLoggerForceField;
+
         // May be invoked from extra threads (Block.ApplyDamage is callable from them).
-        public static void OnBlockDamaged()
+        public static void OnBlockDamaged(Block __instance, IDamageDescription __0)
         {
             SpawnWaveMode.NotifyCombatDamage();
+            try
+            {
+                IDamageLogger logger = __0 != null ? __0.DamageLogger : null;
+                if (logger == null) return;
+                MainConstruct attacker = ResolveAttackerConstruct(logger);
+                if (attacker == null) return;
+                // Friendly fire / self damage does not count as dealing damage to the enemy.
+                MainConstruct target = null;
+                if (__instance != null)
+                {
+                    try { target = __instance.MainConstruct as MainConstruct; } catch { }
+                    if (target == null)
+                    {
+                        try { target = __instance.GetConstructable() as MainConstruct; } catch { }
+                    }
+                }
+                if (target != null && target.GetTeam() == GAME_STATE.MyTeam) return;
+                SpawnWaveMode.NotifyPlayerDamageDealt(attacker);
+            }
+            catch
+            {
+                // Failure tracking must never break damage processing.
+            }
+        }
+
+        private static MainConstruct ResolveAttackerConstruct(IDamageLogger logger)
+        {
+            for (int depth = 0; depth < 8 && logger != null; depth++)
+            {
+                try
+                {
+                    if (logger.GetType().Name == "ConstructDamageLogger")
+                    {
+                        if (_constructDamageLoggerForceField == null)
+                        {
+                            _constructDamageLoggerForceField = logger.GetType().GetField("_force", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        }
+                        object forceObject = _constructDamageLoggerForceField?.GetValue(logger);
+                        Force force = forceObject as Force;
+                        if (force != null && force.C != null) return force.C;
+                        MainConstruct direct = forceObject as MainConstruct;
+                        if (direct != null) return direct;
+                    }
+                    IDamageLogger next = logger.BaseLogger;
+                    if (next == null || ReferenceEquals(next, logger)) break;
+                    logger = next;
+                }
+                catch
+                {
+                    break;
+                }
+            }
+            return null;
         }
     }
 }
