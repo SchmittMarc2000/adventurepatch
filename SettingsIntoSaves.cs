@@ -63,6 +63,7 @@ namespace AdventurePatch
         public bool waveMode { get; set; } = false;
         public bool challengeMode { get; set; } = false;
         public float waveDuration { get; set; } = 360f;
+        public float waveNextWaveDelay { get; set; } = 1200f;
         public float waveRangeWidthReduction { get; set; } = 0.04f;
         public string waveDifficultyPreset { get; set; } = "medium";
         public bool waveKillQuota { get; set; } = false;
@@ -82,6 +83,7 @@ namespace AdventurePatch
         public float adventureStartingDifficulty { get; set; } = 1f;
         public bool spawnDangerousEnemiesFar { get; set; } = true;
         public bool showDebugPanel { get; set; } = false;
+        public List<string> usedBossDesigns { get; set; } = new List<string>();
 
         // Wave runtime state - just the current wave number
         public int CurrentWaveNumber { get; set; } = 0;
@@ -93,6 +95,24 @@ namespace AdventurePatch
             typeof(AP_MConfig).GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .Where(p => p.CanRead && p.CanWrite)
                 .ToDictionary(p => p.Name);
+
+        /// <summary>Persists the current adventure's mod data immediately (used when the boss blacklist changes).</summary>
+        public static void SaveCurrentModData(AP_MConfig config)
+        {
+            try
+            {
+                var instance = InstanceSpecification.i;
+                var planetFile = Planet.i?.File;
+                if (instance == null || planetFile == null || config == null) return;
+                if (instance.Header == null || !instance.Header.IsAdventure) return;
+                int slot = instance.Header.Id != null ? instance.Header.Id.Id : 0;
+                AdventureSaveManager.SaveModData(planetFile, slot, slot, config);
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch] Failed to save current mod data: {ex.Message}");
+            }
+        }
 
         // Convert from AP_MConfig to save data (mirrors all matching properties automatically)
         public static AdventureSaveData FromConfig(AP_MConfig config)

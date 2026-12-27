@@ -334,7 +334,25 @@ namespace AdventurePatch
 
         public static void TakeRedPortal()
         {
+            TakeRedPortalInternal(0f, exactIncrease: false);
+        }
+
+        /// <summary>
+        /// Takes a red portal (synced through the vanilla warp RPC) and then sets the actual adventure
+        /// difficulty to old difficulty + increase. Used by Wave Defense auto-increase so the real
+        /// Adventure.WarpPlaneDifficulty is always authoritative and can exceed the vanilla 100 cap
+        /// for infinite scaling; modded clients receive the exact value via SyncWarpDifficultyToClients.
+        /// </summary>
+        public static void TakeRedPortalWithIncrease(float increase)
+        {
+            TakeRedPortalInternal(increase, exactIncrease: true);
+        }
+
+        private static void TakeRedPortalInternal(float increase, bool exactIncrease)
+        {
             if (Net.IsClient) return;
+            var adventure = InstanceSpecification.i?.Adventure;
+            float oldDifficulty = adventure != null ? adventure.WarpPlaneDifficulty : 1f;
             AdventureModeProgression_Common_DoWarp_Patch.shouldRecordAndRestore = true;
             if (Net.IsServer)
             {
@@ -344,6 +362,13 @@ namespace AdventurePatch
                 }));
             }
             AdventureModeProgression.Common_DoWarp(WarpGateType.Harder, InstanceSpecification.i.Adventure.PrimaryForceUniversePosition);
+            if (exactIncrease && adventure != null)
+            {
+                adventure.WarpPlaneDifficulty = Mathf.Max(0.1f, oldDifficulty + increase);
+                adventure.TimeInWarpPlane = 0f;
+                AdvLogger.LogInfo($"[AdventurePatch Wavemode] Red portal applied exact difficulty increase {increase:F0}: actual adventure difficulty {oldDifficulty:F0} -> {adventure.WarpPlaneDifficulty:F0}.");
+                AP_SyncRpc.SyncWarpDifficultyToClients();
+            }
         }
         /// <summary>One craft design that might spawn in the current cost range, with its selection data.</summary>
         public class WaveCandidate
@@ -362,6 +387,7 @@ namespace AdventurePatch
             public WorldSpecificationFactionDesign Design;
             public float Cost;
             public int Segment;
+            public bool IsBoss;
         }
 
         public const int WaveSegmentCount = 8;
@@ -597,8 +623,15 @@ namespace AdventurePatch
                     SpawnWaveMode.encounteredEnemies.Add(pick.Design.Name);
                 }
             }
+            // Tower-defense ordering: cheap enemies populate the Opening phase, medium the Middle
+            // phase and expensive the End phase; within each phase the order is shuffled so enemies
+            // do not simply appear in ascending cost order. Boss entries stay last.
+            if (!waveEscalationMode_ForPlan())
+            {
+                ShufflePlanWithinPhases(plan);
+            }
             AdvLogger.LogInfo($"[AdventurePatch UTILS] Predetermined {plan.Count} wave enemies from {candidates.Count} candidate craft (requested {maxCount}).");
-            AdvLogger.LogInfo("[AdventurePatch UTILS] Assembling spawn queue:");
+            AdvLogger.LogInfo("[AdventurePatch UTILS] Assembling spawn queue (shuffled within Opening -> Middle -> End phases):");
             for (int i = 0; i < plan.Count; i++)
             {
                 WavePlanEntry entry = plan[i];
@@ -606,6 +639,159 @@ namespace AdventurePatch
                 AdvLogger.LogInfo($"[AdventurePatch UTILS] {i + 1}. cost {entry.Cost:F0} bucket {entry.Segment + 1} {designName}");
             }
             return plan;
+        }
+
+        private static void ShufflePlanWithinPhases(List<WavePlanEntry> plan)
+        {
+            if (plan == null || plan.Count <= 2) return;
+            List<WavePlanEntry> bosses = plan.Where(e => e.IsBoss).ToList();
+            List<WavePlanEntry> normal = plan.Where(e => !e.IsBoss).OrderBy(e => e.Cost).ToList();
+            int n = normal.Count;
+            int openEnd = Mathf.Clamp(Mathf.CeilToInt(n * 0.25f), 0, n);
+            int midEnd = Mathf.Clamp(Mathf.CeilToInt(n * 0.70f), openEnd, n);
+            ShuffleRange(normal, 0, openEnd);
+            ShuffleRange(normal, openEnd, midEnd);
+            ShuffleRange(normal, midEnd, n);
+            plan.Clear();
+            plan.AddRange(normal);
+            plan.AddRange(bosses);
+        }
+
+        private static void ShuffleRange(List<WavePlanEntry> list, int start, int end)
+        {
+            for (int i = end - 1; i > start; i--)
+            {
+                int j = UnityEngine.Random.Range(start, i + 1);
+                WavePlanEntry tmp = list[i];
+                list[i] = list[j];
+                list[j] = tmp;
+            }
+        }
+
+        private static bool waveEscalationMode_ForPlan()
+        {
+            var cfg = ProfileManager.Instance?.GetModule<AP_MConfig>();
+            return cfg != null && cfg.waveEscalationMode && !cfg.waveKillQuota;
+        }
+
+        private static float GetMaxEscalationDesignDifficulty()
+        {
+            float max = 0f;
+            try
+            {
+                IEnumerable<WorldSpecificationFactionDesign> fullEnemyList = (from t in FactionSpecifications.i.Factions
+                                                                              where t.InstanceOfFaction.eController == FactionController.AI_General
+                                                                              select t).SelectMany((FactionSpecificationFaction t) => t.Designs.Designs);
+                foreach (WorldSpecificationFactionDesign design in fullEnemyList)
+                {
+                    if (design == null) continue;
+                    if (!design.IsTypeIncludedInAdventure(AdventureModeProgression.AdventuringType)) continue;
+                    if (design.AdventureModeDifficultyMean > max) max = design.AdventureModeDifficultyMean;
+                }
+            }
+            catch
+            {
+            }
+            return max;
+        }
+
+        /// <summary>Boss eligibility: ship, predominantly CRAM/APS/missile firepower, not a rammer, speed <= 50 m/s.</summary>
+        public static bool IsBossDesign(WorldSpecificationFactionDesign design)
+        {
+            try
+            {
+                if (design == null) return false;
+                if (design.BlueprintType != enumBlueprintType.Ship) return false;
+                if (!design.IsTypeIncludedInAdventure(AdventureModeProgression.AdventuringType)) return false;
+                if (design.CSI == null) return false;
+                if (design.CSI.MeleePower > 4f) return false;
+                if (design.CSI.TopSpeed > 50f) return false;
+                float total = design.CSI.TotalFirepower;
+                if (total <= 0.001f) return false;
+                float main = Mathf.Max(design.CSI.CramPower, Mathf.Max(design.CSI.ApsPower, design.CSI.MissilePower));
+                return main > total * 0.8f;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Picks an unused boss design for the current wave's cost range. Prefers eligible designs inside
+        /// the range; if none, uses the closest-cost eligible designs. Blacklisted names are never reused.
+        /// </summary>
+        public static WorldSpecificationFactionDesign PickBossDesign(float minCost, float maxCost, IEnumerable<string> blacklist)
+        {
+            try
+            {
+                HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (blacklist != null)
+                {
+                    foreach (string name in blacklist)
+                    {
+                        if (!string.IsNullOrEmpty(name)) used.Add(name);
+                    }
+                }
+                List<WorldSpecificationFactionDesign> pool = new List<WorldSpecificationFactionDesign>();
+                IEnumerable<WorldSpecificationFactionDesign> fullEnemyList = (from t in FactionSpecifications.i.Factions
+                                                                              where t.InstanceOfFaction.eController == FactionController.AI_General
+                                                                              select t).SelectMany((FactionSpecificationFaction t) => t.Designs.Designs);
+                foreach (WorldSpecificationFactionDesign design in fullEnemyList)
+                {
+                    if (!IsBossDesign(design)) continue;
+                    if (string.IsNullOrEmpty(design.Name)) continue;
+                    if (used.Contains(design.Name)) continue;
+                    float cost = (float)design.GetBlueprintFile().MaterialCost;
+                    if (cost <= 0f) continue;
+                    pool.Add(design);
+                }
+                if (pool.Count == 0) return null;
+
+                List<WorldSpecificationFactionDesign> inRange = pool.Where(d =>
+                {
+                    float cost = (float)d.GetBlueprintFile().MaterialCost;
+                    return cost >= minCost && cost <= maxCost;
+                }).ToList();
+                List<WorldSpecificationFactionDesign> candidates = inRange;
+                if (candidates.Count == 0)
+                {
+                    candidates = pool
+                        .OrderBy(d =>
+                        {
+                            float cost = (float)d.GetBlueprintFile().MaterialCost;
+                            if (cost < minCost) return minCost - cost;
+                            if (cost > maxCost) return cost - maxCost;
+                            return 0f;
+                        })
+                        .Take(5)
+                        .ToList();
+                }
+
+                double total = 0.0;
+                double[] weights = new double[candidates.Count];
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    double chance = candidates[i].AdventureModeChance;
+                    if (double.IsNaN(chance) || double.IsInfinity(chance) || chance <= 0) chance = 1.0;
+                    weights[i] = chance;
+                    total += chance;
+                }
+                if (total <= 0.0) return candidates[0];
+                double roll = UnityEngine.Random.value * total;
+                double cumulative = 0.0;
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    cumulative += weights[i];
+                    if (roll < cumulative) return candidates[i];
+                }
+                return candidates[candidates.Count - 1];
+            }
+            catch (Exception ex)
+            {
+                AdvLogger.LogInfo($"[AdventurePatch UTILS] Failed to select boss design: {ex.Message}");
+                return null;
+            }
         }
 
         private static List<WaveCandidate> BuildEscalationCandidates(float minDifficulty, float maxDifficulty)
@@ -687,11 +873,17 @@ namespace AdventurePatch
         /// </summary>
         public static List<WavePlanEntry> BuildEscalationSpawnPlan(float targetDifficulty, int maxCount, out int candidateCount)
         {
-            float tolerance = Mathf.Min(Mathf.Abs(targetDifficulty) * 0.2f, 5f);
-            float lowerBound = targetDifficulty - tolerance;
-            float upperBound = targetDifficulty + tolerance;
-            float minDifficulty = targetDifficulty - 5f;
-            float maxDifficulty = targetDifficulty + 5f;
+            // Beyond the highest available design difficulty use the top difficulty band; infinite
+            // scaling for targetDifficulty > 100 is handled by extra enemies/caps/spawn speed.
+            float maxDesignDifficulty = GetMaxEscalationDesignDifficulty();
+            float selectionDifficulty = maxDesignDifficulty > 0f
+                ? Mathf.Min(targetDifficulty, maxDesignDifficulty)
+                : targetDifficulty;
+            float tolerance = Mathf.Min(Mathf.Abs(selectionDifficulty) * 0.2f, 6f);
+            float lowerBound = selectionDifficulty - tolerance;
+            float upperBound = selectionDifficulty + tolerance;
+            float minDifficulty = selectionDifficulty - 6f;
+            float maxDifficulty = selectionDifficulty + 6f;
             List<WaveCandidate> candidates = BuildEscalationCandidates(lowerBound, upperBound);
             candidateCount = candidates.Count;
             List<WavePlanEntry> plan = new List<WavePlanEntry>();
@@ -738,7 +930,7 @@ namespace AdventurePatch
                     }
                     if (expanded)
                     {
-                        AdvLogger.LogInfo($"[AdventurePatch UTILS] Escalation band expanded to [{lowerBound:F1}..{upperBound:F1}] around difficulty {targetDifficulty:F0} to avoid re-picking enemies (candidates now {candidates.Count}).");
+                        AdvLogger.LogInfo($"[AdventurePatch UTILS] Escalation band expanded to [{lowerBound:F1}..{upperBound:F1}] around selection difficulty {selectionDifficulty:F0} (target {targetDifficulty:F0}) to avoid re-picking enemies (candidates now {candidates.Count}).");
                     }
                     if (available.Count == 0)
                     {
@@ -767,7 +959,7 @@ namespace AdventurePatch
                     }
                 }
             }
-            AdvLogger.LogInfo($"[AdventurePatch UTILS] Escalation plan: {plan.Count} enemies from {candidateCount} candidates at difficulty {targetDifficulty:F0} (leeway +-{tolerance:F1}, band [{lowerBound:F1}..{upperBound:F1}]).");
+            AdvLogger.LogInfo($"[AdventurePatch UTILS] Escalation plan: {plan.Count} enemies from {candidateCount} candidates at target difficulty {targetDifficulty:F0} (selection difficulty {selectionDifficulty:F0}, max design difficulty {maxDesignDifficulty:F0}, leeway +-{tolerance:F1}, band [{lowerBound:F1}..{upperBound:F1}]).");
             AdvLogger.LogInfo("[AdventurePatch UTILS] Assembling escalation spawn queue:");
             for (int i = 0; i < plan.Count; i++)
             {

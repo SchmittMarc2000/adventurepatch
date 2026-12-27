@@ -1,10 +1,12 @@
 using Assets.Scripts.Gui;
 using Assets.Scripts.Persistence;
 using BrilliantSkies.Core;
+using BrilliantSkies.Core.JsonPlus.Converters;
 using BrilliantSkies.Core.Logger;
 using BrilliantSkies.Ui.Special.InfoStore;
 using BrilliantSkies.Ui.Special.PopUps;
 using BrilliantSkies.Ui.TreeSelection;
+using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -60,7 +62,26 @@ namespace AdventurePatch
                         if (!accepted || string.IsNullOrEmpty(selectedPath)) return;
                         if (Net.IsClient)
                         {
-                            AP_SyncRpc.RequestLoadCraftFromHost(selectedPath);
+                            Blueprint blueprint;
+                            double materialCost;
+                            string craftName;
+                            if (!NewAdventureStartingCraftPatch.TryLoadBlueprintForSpawning(selectedPath, out blueprint, out materialCost, out craftName))
+                            {
+                                string fail = $"Could not load craft blueprint '{selectedPath}'.";
+                                NetworkedInfoStore.Add(fail, 6f);
+                                return;
+                            }
+                            try
+                            {
+                                string blueprintJson = JsonConvert.SerializeObject(blueprint, Formatting.None, JsonConverters.Converters);
+                                AP_SyncRpc.RequestLoadCraftFromHost(blueprintJson, craftName);
+                            }
+                            catch (Exception ex)
+                            {
+                                string fail = $"Could not send craft blueprint '{craftName}' to host: {ex.Message}";
+                                AdvLogger.LogInfo($"[AdventurePatch LoadCraft] {fail}");
+                                NetworkedInfoStore.Add(fail, 6f);
+                            }
                         }
                         else
                         {

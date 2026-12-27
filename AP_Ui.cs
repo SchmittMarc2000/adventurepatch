@@ -199,7 +199,6 @@ namespace AdventurePatch
             AP_SettingsSections.BuildQolSettings(this, config, "QOL Settings");
             AP_SettingsSections.BuildWaveSettings(this, config, waveTable =>
             {
-                waveTable.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Load Craft (pay materials)", new ToolTip("Pick a blueprint to spawn as a new allied craft. Payment is automatic: commodities if they cover the cost, otherwise stocked material in allied craft. Unaffordable blueprints are greyed out and cannot be selected."), (AP_MConfig I) => AP_SettingsSections.OpenLoadCraftPicker()));
                 waveTable.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Repair All Allied Craft", new ToolTip("Repairs and reloads all allied craft using materials."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.WaveRepair)));
                 waveTable.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config, "Stop Current wave", new ToolTip("Stops the current wave without handing out rewards."), (AP_MConfig I) => AP_SyncRpc.TriggerActivation(AP_Activation.WaveStop)));
                 waveTable.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config,

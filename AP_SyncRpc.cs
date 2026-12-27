@@ -105,9 +105,9 @@ namespace AdventurePatch
         }
 
         [NetworkMethod]
-        public void AP_Server_RequestLoadCraft(string blueprintPath, MessageInfo info)
+        public void AP_Server_RequestLoadCraft(string blueprintJson, string craftName, MessageInfo info)
         {
-            AP_SyncRpc.HandleClientLoadCraftRequest(blueprintPath, info);
+            AP_SyncRpc.HandleClientLoadCraftRequest(blueprintJson, craftName, info);
         }
 
         [NetworkMethod]
@@ -755,25 +755,25 @@ namespace AdventurePatch
             }
         }
 
-        /// <summary>Client: ask the host to load and pay for a craft blueprint.</summary>
-        public static void RequestLoadCraftFromHost(string blueprintPath)
+        /// <summary>Client: send the selected blueprint to the host so the host can load and pay for it.</summary>
+        public static void RequestLoadCraftFromHost(string blueprintJson, string craftName)
         {
             try
             {
                 if (!Net.IsClient) return;
-                if (string.IsNullOrEmpty(blueprintPath)) return;
+                if (string.IsNullOrEmpty(blueprintJson)) return;
                 EnsureRegistered();
                 if (!IsRegistered) return;
-                _identity.RPCMimic(nameof(AP_RpcListener.AP_Server_RequestLoadCraft), RPCMimicMode.Server, blueprintPath);
-                AdvLogger.LogInfo($"[AdventurePatch] Requested host to load craft '{blueprintPath}'");
+                _identity.RPCMimic(nameof(AP_RpcListener.AP_Server_RequestLoadCraft), RPCMimicMode.Server, blueprintJson, craftName ?? "");
+                AdvLogger.LogInfo($"[AdventurePatch] Sent craft blueprint '{(string.IsNullOrEmpty(craftName) ? "?" : craftName)}' ({blueprintJson.Length} chars) to host");
             }
             catch (Exception ex)
             {
-                AdvLogger.LogInfo($"[AdventurePatch] Failed to request craft load from host: {ex.Message}");
+                AdvLogger.LogInfo($"[AdventurePatch] Failed to send craft blueprint to host: {ex.Message}");
             }
         }
 
-        internal static void HandleClientLoadCraftRequest(string blueprintPath, MessageInfo info)
+        internal static void HandleClientLoadCraftRequest(string blueprintJson, string craftName, MessageInfo info)
         {
             if (!Net.IsServer) return;
             try
@@ -784,8 +784,8 @@ namespace AdventurePatch
                     ModdedVersions[sender.UniqueId] = "";
                     BroadcastRoster();
                 }
-                AdvLogger.LogInfo($"[AdventurePatch] Craft load '{blueprintPath}' requested by {sender?.DisplayName ?? "a player"}");
-                SpawnWaveMode.HostTryLoadCraft(blueprintPath);
+                AdvLogger.LogInfo($"[AdventurePatch] Craft load '{craftName}' requested by {sender?.DisplayName ?? "a player"} (blueprint data {((blueprintJson != null) ? blueprintJson.Length : 0)} chars)");
+                SpawnWaveMode.HostTryLoadCraftFromJson(blueprintJson, craftName);
             }
             catch (Exception ex)
             {

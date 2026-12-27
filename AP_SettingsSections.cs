@@ -186,7 +186,7 @@ namespace AdventurePatch
                     }
                     else
                     {
-                        I.waveStartingCraft = "";
+                        ClearStartingCraft(I);
                     }
                 },
                 (AP_MConfig I) => !string.IsNullOrEmpty(I.waveStartingCraft)));
@@ -380,6 +380,12 @@ namespace AdventurePatch
             LoadCraftMenu.Open();
         }
 
+        private static void ClearStartingCraft(AP_MConfig config)
+        {
+            config.waveStartingCraft = "";
+            config.adventureStartingDifficulty = 1f;
+        }
+
         /// <summary>
         /// Shared adventure-level overrides available as a normal feature in every mode.
         /// </summary>
@@ -395,14 +401,14 @@ namespace AdventurePatch
                 (AP_MConfig I) => OpenStartingCraftPicker(I)));
             overridesSection.AddInterpretter(SubjectiveButton<AP_MConfig>.Quick(config,
                 "Reset starting craft",
-                new ToolTip("Use the default adventure raft for new adventures."),
-                (AP_MConfig I) => I.waveStartingCraft = ""));
+                new ToolTip("Use the default adventure raft for new adventures and reset starting difficulty to 1."),
+                (AP_MConfig I) => ClearStartingCraft(I)));
 
             overridesSection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(config, 1f, 100f, 5f, 1f,
                 M.m((AP_MConfig I) => I.adventureStartingDifficulty),
                 "Starting difficulty",
                 (AP_MConfig I, float f) => I.adventureStartingDifficulty = f,
-                new ToolTip("Starting difficulty for new adventures and Wave Defense escalating difficulty. Vanilla is 1. Picking a starting craft pre-selects a recommended difficulty based on its material cost.")));
+                new ToolTip("Starting adventure difficulty for new adventures and Wave Defense auto-increase (which then uses the actual adventure difficulty and red portals). Vanilla is 1. Picking a starting craft pre-selects a recommended difficulty based on its material cost; clearing it resets this to 1.")));
         }
 
         private static void ApplyWavePreset(AP_MConfig config, string presetKey, int danger, float rangeWidthReduction, float killRepairPercent, float quotaCostReduction, int enemyQuota)
@@ -437,13 +443,13 @@ namespace AdventurePatch
                 M.m((AP_MConfig I) => I.waveEscalationMode
                     ? "Wave behavior: Gradually increasing difficulty"
                     : (I.waveKillQuota
-                        ? "Wave behavior: Kill Quota (scheduled from duration and team cost)"
+                        ? "Wave behavior: Kill Quota (wave size schedule)"
                         : "Wave behavior: Survive X Seconds (hack and slay)"))));
 
             waveModeSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
                 "Kill Quota mode",
                 "Off: survive the wave duration. On: destroy 50% (Danger Level 1) to 90% (Danger Level 10) of the wave's total enemy material value. " +
-                "Enemy count scales with wave duration and team cost.",
+                "Enemy count is set by the Wave size slider (boss waves are a single boss instead).",
                 (AP_MConfig I, bool b) =>
                 {
                     if (b)
@@ -461,7 +467,7 @@ namespace AdventurePatch
             waveModeSettings.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
                 "Gradually increasing difficulty",
                 "Beat each wave by destroying all scheduled enemies. The difficulty level rises by the configured amount after each beaten wave. " +
-                "Enemy selection uses adventure difficulty levels instead of costs; wave types do not apply.",
+                "Enemy selection uses adventure difficulty levels instead of costs; boss/normal wave types and tower-defense phases do not apply.",
                 (AP_MConfig I, bool b) =>
                 {
                     if (b)
@@ -476,11 +482,18 @@ namespace AdventurePatch
                 },
                 (AP_MConfig I) => I.waveEscalationMode));
 
-            waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(config, 120, 1200, 15, 240,
+            var waveDurationSlider = waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(config, 120, 1200, 15, 240,
                 M.m((AP_MConfig I) => I.waveDuration),
                 "Wave duration",
                 (AP_MConfig I, float f) => I.waveDuration = f,
                 new ToolTip("Wave length in seconds in Survive mode.")));
+            waveDurationSlider.SetConditionalDisplayFunction(() => !config.waveKillQuota && !config.waveEscalationMode);
+
+            waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(config, 0, 3600, 15, 1200,
+                M.m((AP_MConfig I) => I.waveNextWaveDelay),
+                "Next wave timer (s)",
+                (AP_MConfig I, float f) => I.waveNextWaveDelay = f,
+                new ToolTip("Seconds after a completed wave before the next wave starts automatically (0-3600s, default 1200s). 0 disables auto-start.")));
 
             waveModeSettings.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(config, 0, 100000, 5000, 0,
                 M.m((AP_MConfig I) => I.bonusStartingMaterial),
@@ -507,31 +520,35 @@ namespace AdventurePatch
             ScreenSegmentTable difficultySection = CreateSection(screen, "Wave Defense Difficulty", 4, 4);
             difficultySection.SetConditionalDisplay(() => config.waveMode);
 
-            difficultySection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
+            var easyPreset = difficultySection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
                 "Easy",
                 "For first timers of this mode.",
                 (AP_MConfig I, bool b) => { if (b) ApplyWavePreset(I, "easy", 2, 0.04f, 12f, 8f, 8); },
                 (AP_MConfig I) => IsWavePreset(I, "easy")));
+            easyPreset.SetConditionalDisplayFunction(() => !config.waveEscalationMode);
 
-            difficultySection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
+            var mediumPreset = difficultySection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
                 "Medium",
                 "Should challenge the average player.",
                 (AP_MConfig I, bool b) => { if (b) ApplyWavePreset(I, "medium", 5, 0.04f, 10f, 6f, 10); },
                 (AP_MConfig I) => IsWavePreset(I, "medium")));
+            mediumPreset.SetConditionalDisplayFunction(() => !config.waveEscalationMode);
 
-            difficultySection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
+            var hardPreset = difficultySection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
                 "Hard",
                 "Quite the challenge.",
                 (AP_MConfig I, bool b) => { if (b) ApplyWavePreset(I, "hard", 8, 0.03f, 8f, 4f, 12); },
                 (AP_MConfig I) => IsWavePreset(I, "hard")));
+            hardPreset.SetConditionalDisplayFunction(() => !config.waveEscalationMode);
 
-            difficultySection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
+            var impossiblePreset = difficultySection.AddInterpretter(SubjectiveToggle<AP_MConfig>.Quick(config,
                 "Impossible",
                 "I Wish you good luck. You will need it.",
                 (AP_MConfig I, bool b) => { if (b) ApplyWavePreset(I, "impossible", 10, 0.02f, 6f, 0f, 14); },
                 (AP_MConfig I) => IsWavePreset(I, "impossible")));
+            impossiblePreset.SetConditionalDisplayFunction(() => !config.waveEscalationMode);
 
-            difficultySection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(config, 1, 10, 1, 5,
+            var dangerLevelSlider = difficultySection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(config, 1, 10, 1, 5,
                 M.m((AP_MConfig I) => I.difficultyLevel),
                 "Danger level",
                 (AP_MConfig I, float f) =>
@@ -544,8 +561,9 @@ namespace AdventurePatch
                     }
                 },
                 new ToolTip("1-4 easier, 5 balanced, 6-10 harder.")));
+            dangerLevelSlider.SetConditionalDisplayFunction(() => !config.waveEscalationMode);
 
-            difficultySection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(config, 0f, 0.15f, 0.01f, 0f,
+            var rangeWidthSlider = difficultySection.AddInterpretter(SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(config, 0f, 0.15f, 0.01f, 0f,
                 M.m((AP_MConfig I) => I.waveRangeWidthReduction),
                 "Range width reduction",
                 (AP_MConfig I, float f) =>
@@ -557,6 +575,7 @@ namespace AdventurePatch
                     }
                 },
                 new ToolTip("Narrows the wave enemy cost range by this amount.")));
+            rangeWidthSlider.SetConditionalDisplayFunction(() => !config.waveEscalationMode);
 
             difficultySection.AddInterpretter(
                 SubjectiveFloatClampedWithBarFromMiddle<AP_MConfig>.Quick(config, 0, 100, 5f, 20f,
@@ -593,7 +612,7 @@ namespace AdventurePatch
                     M.m((AP_MConfig I) => I.waveDifficultyIncreasePerWave),
                     "Difficulty increase per wave",
                     (AP_MConfig I, float f) => I.waveDifficultyIncreasePerWave = (int)f,
-                    new ToolTip("Added to the escalation difficulty level after each beaten wave.")));
+                    new ToolTip("Added to the actual adventure difficulty after each beaten wave (via red portal, synced to clients). Above 100, infinite scaling adds extra enemies, raises the living-enemy cost cap and speeds up spawns.")));
             escalationIncreaseSlider.SetConditionalDisplayFunction(() => config.waveEscalationMode);
 
             var quotaCostSlider = difficultySection.AddInterpretter(

@@ -334,8 +334,10 @@ namespace AdventurePatch
                 InstanceSpecification i = __0 ?? InstanceSpecification.i;
                 AP_MConfig config = ProfileManager.Instance?.GetModule<AP_MConfig>();
                 if (config == null || i?.Adventure == null) return;
-                // Wave Defense keeps its own start sequence (it takes the opening red portal and uses Danger Level).
-                if (config.waveMode) return;
+                // New adventure: start with a fresh boss blacklist.
+                config.usedBossDesigns = new System.Collections.Generic.List<string>();
+                // Apply to every mode including Wave Defense auto-increase, which reads the actual
+                // adventure difficulty (the opening red portal still applies when it is below 5).
                 float difficulty = Mathf.Clamp(config.adventureStartingDifficulty, 0.1f, 100f);
                 if (Mathf.Approximately(difficulty, 1f)) return;
                 i.Adventure.WarpPlaneDifficulty = difficulty;

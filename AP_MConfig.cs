@@ -50,6 +50,8 @@ namespace AdventurePatch
 
             public bool challengeMode { get; set; } = false;
             public float waveDuration { get; set; } = 360f;
+            // Seconds after a completed wave before the next wave auto-starts (0 disables).
+            public float waveNextWaveDelay { get; set; } = 1200f;
             // Narrows the wave enemy cost range width by this amount (0..0.15).
             public float waveRangeWidthReduction { get; set; } = 0.04f;
             // Selected wave difficulty preset ("easy", "medium", "hard", "impossible", or "custom" after slider edits).
@@ -95,6 +97,9 @@ namespace AdventurePatch
             // Debug HUD panel: shows the wave spawn range calculation and last spawned enemy cost.
             public bool showDebugPanel { get; set; } = false;
 
+            // Boss designs already used in this playthrough; persisted with the adventure save data.
+            public List<string> usedBossDesigns { get; set; } = new List<string>();
+
             //public bool EnemyDropChanges { get; set; } = false;
 
         }
@@ -138,6 +143,7 @@ namespace AdventurePatch
         public bool waveMode { get => Internal.waveMode; set => Internal.waveMode = value; }
         public bool challengeMode { get => Internal.challengeMode; set => Internal.challengeMode = value; }
         public float waveDuration { get => Internal.waveDuration; set => Internal.waveDuration = value; }
+        public float waveNextWaveDelay { get => Internal.waveNextWaveDelay; set => Internal.waveNextWaveDelay = value; }
         public float waveRangeWidthReduction { get => Internal.waveRangeWidthReduction; set => Internal.waveRangeWidthReduction = value; }
         public string waveDifficultyPreset { get => Internal.waveDifficultyPreset; set => Internal.waveDifficultyPreset = value; }
         public bool waveKillQuota { get => Internal.waveKillQuota; set => Internal.waveKillQuota = value; }
@@ -163,6 +169,7 @@ namespace AdventurePatch
         public bool testDistribution { get => Internal.testDistribution; set => Internal.testDistribution = value; }
         public bool spawnDangerousEnemiesFar { get => Internal.spawnDangerousEnemiesFar; set => Internal.spawnDangerousEnemiesFar = value; }
         public bool showDebugPanel { get => Internal.showDebugPanel; set => Internal.showDebugPanel = value; }
+        public List<string> usedBossDesigns { get => Internal.usedBossDesigns; set => Internal.usedBossDesigns = value ?? new List<string>(); }
 
 
     }

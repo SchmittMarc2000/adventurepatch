@@ -63,15 +63,22 @@ namespace AdventurePatch
                         nextSpawn = "next spawn: ready";
                     }
                 }
+                string nextEnemyName = SpawnWaveMode.NextEnemyName;
+                float nextEnemyCost = SpawnWaveMode.NextEnemyCost;
+                string nextEnemy = string.IsNullOrEmpty(nextEnemyName)
+                    ? "next enemy: -"
+                    : (nextEnemyCost >= 0f
+                        ? $"next enemy: {nextEnemyName} cost {nextEnemyCost:F0}"
+                        : $"next enemy: {nextEnemyName}");
                 string[] lines =
                 {
-                    $"wave type: {SpawnWaveMode.WaveTypeName}   wave: {SpawnWaveMode.CurrentWave}",
+                    $"wave type: {SpawnWaveMode.WaveTypeName}   wave: {SpawnWaveMode.CurrentWave}   phase: {SpawnWaveMode.CurrentWavePhaseName}",
                     nextSpawn,
                     $"player craft cost: {SpawnWaveMode.PlayerCraftCost:F0}   effective: {SpawnWaveMode.EffectivePlayerCraftCost:F0}",
                     typeMultipliers,
                     ranges,
-                    $"last spawned enemy cost: {SpawnWaveMode.LastSpawnedEnemyCost:F0}",
-                    $"min: {SpawnWaveMode.RangeMinCost:F0}   max: {SpawnWaveMode.RangeMaxCost:F0}   avg: {SpawnWaveMode.AverageEnemyCost:F0}"
+                    $"last spawned enemy cost: {SpawnWaveMode.LastSpawnedEnemyCost:F0}   {nextEnemy}",
+                    SpawnWaveMode.DebugPhaseRangesText
                 };
 
                 const float lineHeight = 17f;
